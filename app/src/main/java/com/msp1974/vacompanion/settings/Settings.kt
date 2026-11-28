@@ -363,6 +363,15 @@ class APPConfig @Inject constructor(val context: Context) {
             com.msp1974.vacompanion.audio.OutputLevel.enabled = value
         }
 
+    // Ramps of the music ducking, in ms (0-2000; 0 = at once): lowering when the assistant listens
+    // or speaks (attack) and bringing it back afterwards (release; 0 keeps each player's own pace).
+    var duckAttackMs: Int
+        get() = this.sharedPrefs.getInt("duck_attack_ms", 0).coerceIn(0, 2000)
+        set(value) { this.sharedPrefs.edit { putInt("duck_attack_ms", value.coerceIn(0, 2000)) } }
+    var duckReleaseMs: Int
+        get() = this.sharedPrefs.getInt("duck_release_ms", 0).coerceIn(0, 2000)
+        set(value) { this.sharedPrefs.edit { putInt("duck_release_ms", value.coerceIn(0, 2000)) } }
+
     // HA's "finished speaking detection" for this satellite (default / relaxed / aggressive):
     // also sets how much silence ends speech in the device's own end-of-speech detection.
     var finishedSpeakingDetection: String
@@ -884,6 +893,8 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["local_end_of_speech"]?.jsonPrimitive?.booleanOrNull?.let { localEndOfSpeech = it }
         settings["finished_speaking_detection"]?.jsonPrimitive?.contentOrNull?.let { finishedSpeakingDetection = it }
         settings["volume_diagnostics"]?.jsonPrimitive?.booleanOrNull?.let { volumeDiagnostics = it }
+        settings["duck_attack_ms"]?.jsonPrimitive?.floatOrNull?.let { duckAttackMs = it.toInt() }
+        settings["duck_release_ms"]?.jsonPrimitive?.floatOrNull?.let { duckReleaseMs = it.toInt() }
         settings["assist_indicator"]?.jsonPrimitive?.booleanOrNull?.let { assistIndicatorEnabled = it }
         settings["master_priority"]?.jsonPrimitive?.floatOrNull?.let { masterPriority = it.toInt() }
         settings["arbitration_key"]?.jsonPrimitive?.contentOrNull?.let { arbitrationKey = it }

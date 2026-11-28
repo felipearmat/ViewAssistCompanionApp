@@ -86,9 +86,13 @@ class MicrophoneInput (
 
 
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    // Measure mode switches the capture source and effects: reopen the microphone with them.
+    private val measureListener: () -> Unit = { onPreferredMicrophoneChanged() }
+
     fun start() {
         synchronized(audioRecordLock) {
             if (!closed && audioRecord == null) {
+                MeasureMode.addListener(measureListener)
                 micController.start()
                 audioRecord = createAudioRecord()
             }
@@ -98,7 +102,9 @@ class MicrophoneInput (
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     private fun createAudioRecord(): AudioRecord {
 
-        val preferred = micController.getPreferredMicrophone()
+        val preferred = micController.getPreferredMicrophone().let {
+            if (MeasureMode.active) it.copy(audioSource = MeasureMode.audioSource(context)) else it
+        }
 
         Timber.i(
             "Using microphone: ${preferred.device?.productName} ${AudioInRouter.getDeviceTypeName(preferred.device?.type ?: -1)}, AudioSource: ${VACAAudioFormat.getAudioSourceName(preferred.audioSource)}")
@@ -159,7 +165,9 @@ class MicrophoneInput (
         if (readCount > 0) {
             val frame = audioBuffer.copyOfRange(0, readCount)
             level?.update(frame, sampleRateInHz)
-            if (applyEnhancement) {
+            RawMic.onFrame(frame)
+            // Measure mode: the raw signal goes on as it is (no gate, WebRTC or mic gain).
+            if (applyEnhancement && !MeasureMode.active) {
                 // Too quiet to be speech: send silence, and leave WebRTC alone so its gain doesn't
                 // wind up on the noise.
                 if (!gate.isOpen(frame, config.micMinLevel)) {
@@ -188,6 +196,16 @@ class MicrophoneInput (
 
     private fun setupAudioEffects(record: AudioRecord) {
         val sessionId = record.audioSessionId
+        // The previous AudioRecord's echo canceller, when the microphone is reopened.
+        aec?.let { runCatching { it.release() } }
+        aec = null
+        if (MeasureMode.active) {
+            agcSource = AudioEffectSource.UNAVAILABLE
+            nsSource = AudioEffectSource.UNAVAILABLE
+            aecSource = AudioEffectSource.UNAVAILABLE
+            Timber.i("Measure mode: raw microphone, no audio effects")
+            return
+        }
 
         // Gain control and noise suppression are WebRTC's. The platform's own are deliberately not
         // attached: two gain controls in a row would fight each other.
@@ -219,6 +237,7 @@ class MicrophoneInput (
     override fun close() {
         // Stop route-change callbacks from recreating the AudioRecord before releasing it.
         synchronized(audioRecordLock) { closed = true }
+        MeasureMode.removeListener(measureListener)
 
         // Each step is isolated so that a failure in one can never leave the AudioRecord (and so
         // the microphone) held open.

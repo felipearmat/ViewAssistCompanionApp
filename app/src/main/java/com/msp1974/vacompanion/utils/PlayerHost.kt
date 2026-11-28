@@ -156,14 +156,48 @@ object PlayerHost {
         }
     }
 
-    /** Lowers (true) or restores the player's own volume while the assistant listens or speaks. */
+    // The player page's volume as last set by ducking (1 = not ducked), and the ramp under way.
+    private var duckVolume = 1f
+    private var duckRamp: Runnable? = null
+
+    /**
+     * Lowers (true) or restores the player's own volume while the assistant listens or speaks,
+     * over duck_attack_ms / duck_release_ms (at once when 0). Not lowered in measure mode.
+     */
     fun duck(on: Boolean, level: Float) {
         main.post {
-            val v = view ?: return@post
-            val volume = if (on) level.coerceIn(0f, 1f) else 1f
-            v.evaluateJavascript("window.VacaPlayerDuck && window.VacaPlayerDuck($volume)", null)
+            if (view == null) return@post
+            if (on && com.msp1974.vacompanion.audio.MeasureMode.active) return@post
+            val target = if (on) level.coerceIn(0f, 1f) else 1f
+            val ms = config?.let { if (on) it.duckAttackMs else it.duckReleaseMs } ?: 0
+            duckRamp?.let { main.removeCallbacks(it) }
+            duckRamp = null
+            val from = duckVolume
+            if (ms <= 0 || from == target) {
+                setPageVolume(target)
+                return@post
+            }
+            val steps = maxOf(1, ms / RAMP_STEP_MS.toInt())
+            var i = 0
+            val step = object : Runnable {
+                override fun run() {
+                    i++
+                    setPageVolume(from + (target - from) * i / steps)
+                    if (i < steps) main.postDelayed(this, RAMP_STEP_MS) else duckRamp = null
+                }
+            }
+            duckRamp = step
+            step.run()
         }
     }
+
+    private fun setPageVolume(volume: Float) {
+        duckVolume = volume
+        view?.evaluateJavascript("window.VacaPlayerDuck && window.VacaPlayerDuck($volume)", null)
+    }
+
+    // Step of the ducking ramps of the player page (each step is one call into the page).
+    private const val RAMP_STEP_MS = 50L
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun create(context: Context): WebView = WebView(context).apply {

@@ -430,16 +430,53 @@ class SendspinPlayer(
     private fun voiceHoldsFocus(): Boolean = VoicePlayerService.sInstance?.hasAudioFocus == true
 
     private fun duck() {
+        // Measure mode: what plays must not change level under the measurement.
+        if (com.msp1974.vacompanion.audio.MeasureMode.active) return
         mainHandler.removeCallbacks(unduckStep)
+        mainHandler.removeCallbacks(duckStep)
+        val target = duckLevel()
+        val attack = config.duckAttackMs
+        val from = if (ducked) duckRampGain else volume / 100f
         ducked = true
-        duckRampGain = duckLevel()
-        applyGain()
+        if (attack <= 0 || from <= target) {
+            duckRampGain = target
+            applyGain()
+            return
+        }
+        // Lowered gradually over duck_attack_ms.
+        duckFrom = from
+        duckTo = target
+        duckSteps = maxOf(1, attack / RAMP_STEP_MS.toInt())
+        duckStepIndex = 0
+        duckStep.run()
     }
+
+    private var duckFrom = 1f
+    private var duckTo = 1f
+    private var duckSteps = 1
+    private var duckStepIndex = 0
+
+    private val duckStep = object : Runnable {
+        override fun run() {
+            if (!ducked) return
+            duckStepIndex++
+            duckRampGain = duckFrom + (duckTo - duckFrom) * duckStepIndex / duckSteps
+            applyGain()
+            if (duckStepIndex < duckSteps) mainHandler.postDelayed(this, RAMP_STEP_MS)
+        }
+    }
+
+    // Pace of the way back up: duck_release_ms spread over the steps left, or the default pace.
+    private var unduckIntervalMs = UNDUCK_INTERVAL_MS
 
     // Brings the volume back gradually so music doesn't jump when the assistant finishes.
     private fun unduck() {
         if (!ducked) return
         mainHandler.removeCallbacks(unduckStep)
+        mainHandler.removeCallbacks(duckStep)
+        val release = config.duckReleaseMs
+        val steps = maxOf(1, kotlin.math.ceil((1f - duckRampGain) / UNDUCK_STEP).toInt())
+        unduckIntervalMs = if (release > 0) maxOf(10L, release.toLong() / steps) else UNDUCK_INTERVAL_MS
         unduckStep.run()
     }
 
@@ -451,7 +488,7 @@ class SendspinPlayer(
                 ducked = false
                 duckRampGain = 1f
             } else {
-                mainHandler.postDelayed(this, UNDUCK_INTERVAL_MS)
+                mainHandler.postDelayed(this, unduckIntervalMs)
             }
             applyGain()
         }
@@ -590,6 +627,8 @@ class SendspinPlayer(
 
         private const val UNDUCK_STEP = 0.1f
         private const val UNDUCK_INTERVAL_MS = 100L
+        // Step of the gradual lowering (duck_attack_ms).
+        private const val RAMP_STEP_MS = 25L
         private const val REMOTE_DUCK_TIMEOUT_MS = 60_000L
         private const val CONVERSATION_FAILSAFE_MS = 180_000L
     }

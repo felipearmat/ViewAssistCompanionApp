@@ -457,10 +457,26 @@ class MusicPlayerService : Service(), EventListener {
     }
 
     private fun duckVolume(silence: Boolean = false) {
+        // Measure mode: what plays must not change level under the measurement.
+        if (!silence && com.msp1974.vacompanion.audio.MeasureMode.active) return
         val duckVolume = if (silence) 0f else getDuckingVolume()
         Timber.d("Music player: Ducking volume to $duckVolume")
-        setPlayerVolume(duckVolume)
+        val attack = config.duckAttackMs
         ducked = true
+        if (silence || attack <= 0 || currentOutputVolume <= duckVolume) {
+            setPlayerVolume(duckVolume)
+            return
+        }
+        // Lowered gradually over duck_attack_ms.
+        val from = currentOutputVolume
+        val steps = maxOf(1, attack / 25)
+        scope.launch {
+            for (i in 1..steps) {
+                if (!ducked) return@launch
+                withContext(Dispatchers.Main) { setPlayerVolume(from + (duckVolume - from) * i / steps) }
+                delay((attack / steps).toLong().milliseconds)
+            }
+        }
     }
 
     private fun unDuckVolume(animate: Boolean = true) {
@@ -472,7 +488,9 @@ class MusicPlayerService : Service(), EventListener {
         ducked = false
         if (currentOutputVolume == musicVolume) return
         if (animate) {
-            animateUnDuckingVolume()
+            val release = config.duckReleaseMs
+            if (release > 0) animateUnDuckingVolume(durationMs = release.toLong(), steps = maxOf(1, release / 50))
+            else animateUnDuckingVolume()
         } else {
             setPlayerVolume(musicVolume)
         }
