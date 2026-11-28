@@ -1110,7 +1110,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     if (seconds > 0) startMeasureMode(seconds.coerceAtMost(MEASURE_MODE_MAX_SECONDS))
                     else stopMeasureMode("stopped")
                 }
-                // {"kind": click|noise, "stream": tts|music|alarm|notification, "level", "seconds"}
+                // {"kind": click|chirp|noise|pink, "stream": tts|music|alarm|notification, "level", "seconds"}
                 "play_test" -> scope.launch { handlePlayTest(payloadStr) }
                 "capture_stop" -> {
                     val session = if (payloadStr.isNotEmpty())
@@ -1480,7 +1480,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     private suspend fun handlePlayTest(payloadStr: String) {
         val p = if (payloadStr.isNotEmpty()) Json.parseToJsonElement(payloadStr).jsonObject else null
-        val kind = p?.get("kind")?.jsonPrimitive?.contentOrNull?.takeIf { it in listOf("click", "noise") } ?: "click"
+        val kind = p?.get("kind")?.jsonPrimitive?.contentOrNull?.takeIf { it in listOf("click", "chirp", "noise", "pink") } ?: "click"
         val stream = p?.get("stream")?.jsonPrimitive?.contentOrNull
             ?.takeIf { it in listOf("tts", "music", "alarm", "notification") } ?: "tts"
         val level = (p?.get("level")?.jsonPrimitive?.floatOrNull ?: 0.1f).coerceIn(0f, 1f)
