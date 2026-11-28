@@ -419,6 +419,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     suspend fun stop() {
         state = SatelliteState.STOPPING
+        stopMeasureMode("stopped")
         com.msp1974.vacompanion.device.UpdateReport.sender = null
         config.initSettings = false
         config.eventBroadcaster.removeListener(this)
@@ -1100,6 +1101,17 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     noBargeInUntil = if (s > 0) System.currentTimeMillis() + s * 1000L else 0L
                     Timber.i("No barge-in for $s s")
                 }
+                // {"seconds": N} (1-120; 0 ends it): raw microphone, no effects nor ducking, fast
+                // output_level; always ends by itself (see startMeasureMode).
+                "measure_mode" -> {
+                    val seconds = if (payloadStr.isNotEmpty())
+                        Json.parseToJsonElement(payloadStr).jsonObject["seconds"]?.jsonPrimitive?.intOrNull ?: 0
+                    else 0
+                    if (seconds > 0) startMeasureMode(seconds.coerceAtMost(MEASURE_MODE_MAX_SECONDS))
+                    else stopMeasureMode("stopped")
+                }
+                // {"kind": click|noise, "stream": tts|music|alarm|notification, "level", "seconds"}
+                "play_test" -> scope.launch { handlePlayTest(payloadStr) }
                 "capture_stop" -> {
                     val session = if (payloadStr.isNotEmpty())
                         Json.parseToJsonElement(payloadStr).jsonObject["session_id"]?.jsonPrimitive?.contentOrNull
@@ -1384,6 +1396,121 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     // A window with listening, thinking, speaking or a room capture in it is skipped.
     private var ambientNoiseJob: Job? = null
 
+    // Measure mode (measure_mode action): see audio.MeasureMode. Ends by itself after the time
+    // asked, on measure_mode 0, when HA disconnects or when the satellite stops.
+    private var measureJob: Job? = null
+
+    private fun startMeasureMode(seconds: Int) {
+        measureJob?.cancel()
+        noBargeInUntil = 0L
+        com.msp1974.vacompanion.audio.MeasureMode.set(true)
+        val source = com.msp1974.vacompanion.audio.MeasureMode.sourceName(context)
+        Timber.i("Measure mode for $seconds s ($source)")
+        sendMeasureModeStatus(true, "started")
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val end = System.currentTimeMillis() + seconds * 1000L
+        measureJob = scope.launch {
+            try {
+                while (System.currentTimeMillis() < end) {
+                    delay(MEASURE_REPORT_MS)
+                    if (clientId.isEmpty()) {
+                        stopMeasureMode("disconnected", fromJob = true)
+                        return@launch
+                    }
+                    val mic = microphone.level.medianDbfs(MEASURE_REPORT_MS) ?: continue
+                    val playing = currentlyPlaying()
+                    val stream = com.msp1974.vacompanion.audio.TestTone.streamTypeFor(if (playing == "player" || playing == "none") "music" else playing)
+                    runCatching {
+                        sendStatus(buildJsonObject {
+                            putJsonObject("output_level") {
+                                put("measure_mode", true)
+                                put("mic_source", source)
+                                put("playing", playing)
+                                put("mic_dbfs", Math.round(mic * 10) / 10f)
+                                put("mic_peak_dbfs", Math.round((microphone.level.peakDbfs(MEASURE_REPORT_MS) ?: mic) * 10) / 10f)
+                                com.msp1974.vacompanion.audio.RawMic.takeClipPct()?.let { put("mic_clip_pct", it) }
+                                put("stream_volume", audio.getStreamVolume(stream))
+                                put("stream_max", audio.getStreamMaxVolume(stream))
+                                put("output", AudioOutputRouter.activeOutputId(context, config))
+                            }
+                        })
+                    }
+                }
+                stopMeasureMode("timeout", fromJob = true)
+            } finally {
+                // Never left on, whatever ends this job.
+                if (com.msp1974.vacompanion.audio.MeasureMode.active && measureJob === coroutineContext[Job]) {
+                    com.msp1974.vacompanion.audio.MeasureMode.set(false)
+                }
+            }
+        }
+    }
+
+    private fun stopMeasureMode(reason: String, fromJob: Boolean = false) {
+        val wasActive = com.msp1974.vacompanion.audio.MeasureMode.active
+        com.msp1974.vacompanion.audio.MeasureMode.set(false)
+        val job = measureJob
+        measureJob = null
+        if (!fromJob) job?.cancel()
+        if (wasActive) {
+            Timber.i("Measure mode ended ($reason)")
+            sendMeasureModeStatus(false, reason)
+        }
+    }
+
+    private fun sendMeasureModeStatus(active: Boolean, reason: String) {
+        runCatching {
+            sendStatus(buildJsonObject {
+                putJsonObject("measure_mode") {
+                    put("active", active)
+                    put("mic_source", if (active) com.msp1974.vacompanion.audio.MeasureMode.sourceName(context) else "normal")
+                    put("reason", reason)
+                }
+            })
+        }
+    }
+
+    private fun currentlyPlaying(): String = when {
+        mediaManager.voicePlayer.isPlaying() -> "tts"
+        mediaManager.alarmPlayer.isSounding() -> "alarm"
+        config.sendspinStreaming || config.musicPlayerPlaying -> "music"
+        config.playerPlaying -> "player"
+        else -> "none"
+    }
+
+    private suspend fun handlePlayTest(payloadStr: String) {
+        val p = if (payloadStr.isNotEmpty()) Json.parseToJsonElement(payloadStr).jsonObject else null
+        val kind = p?.get("kind")?.jsonPrimitive?.contentOrNull?.takeIf { it in listOf("click", "noise") } ?: "click"
+        val stream = p?.get("stream")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it in listOf("tts", "music", "alarm", "notification") } ?: "tts"
+        val level = (p?.get("level")?.jsonPrimitive?.floatOrNull ?: 0.1f).coerceIn(0f, 1f)
+        val seconds = (p?.get("seconds")?.jsonPrimitive?.floatOrNull ?: 2f).coerceIn(0.5f, 10f)
+        val busy = when {
+            audioPipeline != null && isResponding() -> "conversation in progress"
+            currentlyPlaying() != "none" -> "already playing ${currentlyPlaying()}"
+            else -> null
+        }
+        val result = if (busy != null) {
+            buildJsonObject { put("kind", kind); put("stream", stream); put("error", busy) }
+        } else {
+            com.msp1974.vacompanion.audio.TestTone.play(context, config, kind, stream, level, seconds)
+        }
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val type = com.msp1974.vacompanion.audio.TestTone.streamTypeFor(stream)
+        val outputId = AudioOutputRouter.activeOutputId(context, config)
+        runCatching {
+            sendStatus(buildJsonObject {
+                putJsonObject("test_result") {
+                    result.forEach { (k, v) -> put(k, v) }
+                    put("output", outputId)
+                    put("output_type", if (AudioOutputRouter.isBluetoothOutput(context, config)) "bluetooth" else "other")
+                    put("stream_volume", audio.getStreamVolume(type))
+                    put("stream_max", audio.getStreamMaxVolume(type))
+                }
+            })
+        }.onFailure { Timber.w(it, "Unable to send test result") }
+    }
+
     // Volume diagnostics (volume_diagnostics on): every second while something plays, what is
     // playing, its digital level when the app writes it, the Android volume step, the output, and
     // the RAW microphone level (before noise gate, WebRTC and mic gain) - i.e. how loud the device
@@ -1404,7 +1531,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 delay(1_000)
                 val on = config.volumeDiagnostics
                 com.msp1974.vacompanion.audio.OutputLevel.enabled = on
-                if (!on || clientId.isEmpty()) { ttsSeconds = 0; continue }
+                if (!on || clientId.isEmpty() || com.msp1974.vacompanion.audio.MeasureMode.active) { ttsSeconds = 0; continue }
                 val playing = when {
                     mediaManager.voicePlayer.isPlaying() -> "tts"
                     mediaManager.alarmPlayer.isSounding() -> "alarm"
@@ -1469,6 +1596,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                             put("playing", playing)
                             put("mic_dbfs", Math.round(mic * 10) / 10f)
                             put("mic_peak_dbfs", Math.round(micPeak * 10) / 10f)
+                            com.msp1974.vacompanion.audio.RawMic.takeClipPct()?.let { put("mic_clip_pct", it) }
                             out?.let {
                                 put("out_dbfs", Math.round(it.first * 10) / 10f)
                                 put("out_peak_dbfs", Math.round(it.second * 10) / 10f)
@@ -1699,6 +1827,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         const val SATELLITE_START_ATTEMPTS = 3
         // Longest window HA can ask for in which the assistant's speech isn't interrupted.
         const val NO_BARGE_IN_MAX_SECONDS = 120
+        // Measure mode: longest time HA can ask for, and how often it reports.
+        const val MEASURE_MODE_MAX_SECONDS = 120
+        const val MEASURE_REPORT_MS = 250L
         // Pause before listening again after HA audio closed a conversation, so that HA, if it is
         // itself asking to listen, goes first.
         const val REOPEN_GRACE_MS = 700L
