@@ -117,6 +117,7 @@ class VoicePlayerService : Service(), EventListener {
         }
         try {
             isPlaying = true
+            com.msp1974.vacompanion.audio.OutputLevel.add("tts", buffer)
             val writeResult = mediaPlayer?.write(buffer, 0, buffer.size) ?: 0
             if (writeResult < 0) {
                 Timber.w("AudioTrack write failed with code $writeResult")

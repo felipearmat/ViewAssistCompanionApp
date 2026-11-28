@@ -1384,6 +1384,106 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     // A window with listening, thinking, speaking or a room capture in it is skipped.
     private var ambientNoiseJob: Job? = null
 
+    // Volume diagnostics (volume_diagnostics on): every second while something plays, what is
+    // playing, its digital level when the app writes it, the Android volume step, the output, and
+    // the RAW microphone level (before noise gate, WebRTC and mic gain) - i.e. how loud the device
+    // really sounds in the room; plus a summary at the end of each spoken reply.
+    private var outputLevelJob: Job? = null
+
+    private fun startOutputLevel() {
+        outputLevelJob?.cancel()
+        outputLevelJob = scope.launch {
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            var ttsSeconds = 0
+            var ttsMicSum = 0.0
+            var ttsMicPeak = -100f
+            var ttsOutSum = 0.0
+            var ttsOutSeconds = 0
+            var ttsOutPeak = -100f
+            while (true) {
+                delay(1_000)
+                val on = config.volumeDiagnostics
+                com.msp1974.vacompanion.audio.OutputLevel.enabled = on
+                if (!on || clientId.isEmpty()) { ttsSeconds = 0; continue }
+                val playing = when {
+                    mediaManager.voicePlayer.isPlaying() -> "tts"
+                    mediaManager.alarmPlayer.isSounding() -> "alarm"
+                    config.sendspinStreaming || config.musicPlayerPlaying -> "music"
+                    config.playerPlaying -> "player"
+                    else -> "none"
+                }
+                if (playing != "tts" && ttsSeconds > 0) {
+                    runCatching {
+                        sendStatus(buildJsonObject {
+                            putJsonObject("output_level") {
+                                put("summary", true)
+                                put("playing", "tts")
+                                put("duration_s", ttsSeconds)
+                                put("mic_dbfs_mean", Math.round(ttsMicSum / ttsSeconds * 10) / 10f)
+                                put("mic_dbfs_peak", Math.round(ttsMicPeak * 10) / 10f)
+                                if (ttsOutSeconds > 0) {
+                                    put("out_dbfs_mean", Math.round(ttsOutSum / ttsOutSeconds * 10) / 10f)
+                                    put("out_dbfs_peak", Math.round(ttsOutPeak * 10) / 10f)
+                                }
+                            }
+                        })
+                    }.onFailure { Timber.w(it, "Unable to send output level summary") }
+                    ttsSeconds = 0; ttsMicSum = 0.0; ttsMicPeak = -100f
+                    ttsOutSum = 0.0; ttsOutSeconds = 0; ttsOutPeak = -100f
+                }
+                val out = when (playing) {
+                    "tts" -> com.msp1974.vacompanion.audio.OutputLevel.take("tts")
+                    "music" -> com.msp1974.vacompanion.audio.OutputLevel.take("music")
+                    else -> null
+                }
+                if (playing == "none") continue
+                val mic = microphone.level.medianDbfs(1_000) ?: continue
+                val micPeak = microphone.level.peakDbfs(1_000) ?: mic
+                val stream = when (playing) {
+                    "tts" -> AudioManager.STREAM_NOTIFICATION
+                    "alarm" -> AudioManager.STREAM_ALARM
+                    else -> AudioManager.STREAM_MUSIC
+                }
+                val outputId = AudioOutputRouter.activeOutputId(context, config)
+                val outputType = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                    .firstOrNull { it.id == outputId }?.type.let { t ->
+                        when (t) {
+                            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                            AudioDeviceInfo.TYPE_BLE_HEADSET -> "bluetooth"
+                            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> "speaker"
+                            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                            AudioDeviceInfo.TYPE_LINE_ANALOG -> "wired"
+                            AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> "usb"
+                            else -> "other"
+                        }
+                    }
+                if (playing == "tts") {
+                    ttsSeconds++
+                    ttsMicSum += mic
+                    ttsMicPeak = maxOf(ttsMicPeak, micPeak)
+                    out?.let { ttsOutSum += it.first; ttsOutSeconds++; ttsOutPeak = maxOf(ttsOutPeak, it.second) }
+                }
+                runCatching {
+                    sendStatus(buildJsonObject {
+                        putJsonObject("output_level") {
+                            put("playing", playing)
+                            put("mic_dbfs", Math.round(mic * 10) / 10f)
+                            put("mic_peak_dbfs", Math.round(micPeak * 10) / 10f)
+                            out?.let {
+                                put("out_dbfs", Math.round(it.first * 10) / 10f)
+                                put("out_peak_dbfs", Math.round(it.second * 10) / 10f)
+                            }
+                            put("stream_volume", audio.getStreamVolume(stream))
+                            put("stream_max", audio.getStreamMaxVolume(stream))
+                            put("output", outputId)
+                            put("output_type", outputType)
+                        }
+                    })
+                }.onFailure { Timber.w(it, "Unable to send output level") }
+            }
+        }
+    }
+
     private fun startAmbientNoise() {
         ambientNoiseJob?.cancel()
         ambientNoiseJob = scope.launch {
@@ -1422,6 +1522,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     suspend fun startSensorMonitor() {
         startAmbientNoise()
+        startOutputLevel()
         applyOutputAec()
         btKeepAlive.start()
         btBattery.start()
@@ -1485,6 +1586,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     suspend fun stopSensors() {
         sensorJob?.cancel()
+        outputLevelJob?.cancel()
         ambientNoiseJob?.cancel()
         btKeepAlive.stop()
         btBattery.stop()

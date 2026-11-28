@@ -166,6 +166,7 @@ class SendspinAudioOutput {
             consumed -= partialFrame
             buffer.position(startPosition + consumed)
         }
+        if (consumed > 0) com.msp1974.vacompanion.audio.OutputLevel.add("music", buffer, startPosition, consumed, gain)
         if (consumed > 0 && EchoReference.isActive) {
             EchoReference.queue(buffer, startPosition, consumed, sampleRate, channels, gain)
         }

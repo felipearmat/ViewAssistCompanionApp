@@ -354,6 +354,15 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != value) eventBroadcaster.notifyEvent(Event("localEndOfSpeech", old, value))
         }
 
+    // Volume diagnostics: while on, the satellite reports what it plays and what its own microphone
+    // hears of it (output_level). Off by default; HA switches it on to measure.
+    var volumeDiagnostics: Boolean
+        get() = this.sharedPrefs.getBoolean("volume_diagnostics", false)
+        set(value) {
+            this.sharedPrefs.edit { putBoolean("volume_diagnostics", value) }
+            com.msp1974.vacompanion.audio.OutputLevel.enabled = value
+        }
+
     // HA's "finished speaking detection" for this satellite (default / relaxed / aggressive):
     // also sets how much silence ends speech in the device's own end-of-speech detection.
     var finishedSpeakingDetection: String
@@ -874,6 +883,7 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["voice_gain"]?.jsonPrimitive?.floatOrNull?.let { voiceGainDb = it.toInt() }
         settings["local_end_of_speech"]?.jsonPrimitive?.booleanOrNull?.let { localEndOfSpeech = it }
         settings["finished_speaking_detection"]?.jsonPrimitive?.contentOrNull?.let { finishedSpeakingDetection = it }
+        settings["volume_diagnostics"]?.jsonPrimitive?.booleanOrNull?.let { volumeDiagnostics = it }
         settings["assist_indicator"]?.jsonPrimitive?.booleanOrNull?.let { assistIndicatorEnabled = it }
         settings["master_priority"]?.jsonPrimitive?.floatOrNull?.let { masterPriority = it.toInt() }
         settings["arbitration_key"]?.jsonPrimitive?.contentOrNull?.let { arbitrationKey = it }
