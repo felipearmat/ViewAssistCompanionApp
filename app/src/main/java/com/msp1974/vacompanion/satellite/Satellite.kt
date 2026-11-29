@@ -1276,7 +1276,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     private fun applyOutputAec() {
         val key = outputKey()
         WebRtcMicProcessor.renderDelayMs = config.aecDelayMs
-        com.msp1974.vacompanion.audio.LayerVolume.digital = config.layerVolumeMode == "digital"
+        com.msp1974.vacompanion.audio.LayerVolume.voiceDigital = config.layerVolumeMode == "digital"
+        com.msp1974.vacompanion.audio.LayerVolume.alarmDigital = config.alarmVolumeMode == "digital"
         com.msp1974.vacompanion.audio.LayerVolume.dbPerStep = config.layerDbPerStep
         if (key == null || key == currentOutputKey) return
         currentOutputKey = key
@@ -1305,8 +1306,15 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             Timber.i("Layer volume mode '$mode' for output $key")
             config.layerVolumeMode = mode
         }
-        com.msp1974.vacompanion.audio.LayerVolume.digital = config.layerVolumeMode == "digital"
+        com.msp1974.vacompanion.audio.LayerVolume.voiceDigital = config.layerVolumeMode == "digital"
         sendSetting("layer_volume_mode", config.layerVolumeMode)
+        val alarmMode = config.outputAlarmMode(key) ?: "step"
+        if (alarmMode != config.alarmVolumeMode) {
+            Timber.i("Alarm volume mode '$alarmMode' for output $key")
+            config.alarmVolumeMode = alarmMode
+        }
+        com.msp1974.vacompanion.audio.LayerVolume.alarmDigital = config.alarmVolumeMode == "digital"
+        sendSetting("alarm_volume_mode", config.alarmVolumeMode)
         // HA keeps the calibration per speaker: it hears which output this is, and what it has,
         // on every change (and at each capabilities), even when nothing was saved for it.
         sendOutputStatus()
@@ -1327,6 +1335,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     put("aec_delay_ms", config.aecDelayMs)
                     put("voice_eq", config.voiceEq)
                     put("layer_volume_mode", config.layerVolumeMode)
+                    put("alarm_volume_mode", config.alarmVolumeMode)
                     put("layer_db_per_step", config.layerDbPerStep)
                 }
             })
@@ -1906,7 +1915,11 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             "voiceEq" -> currentOutputKey?.let { config.setOutputVoiceEq(it, config.voiceEq) }
             "layerVolumeMode" -> {
                 currentOutputKey?.let { config.setOutputLayerMode(it, config.layerVolumeMode) }
-                com.msp1974.vacompanion.audio.LayerVolume.digital = config.layerVolumeMode == "digital"
+                com.msp1974.vacompanion.audio.LayerVolume.voiceDigital = config.layerVolumeMode == "digital"
+            }
+            "alarmVolumeMode" -> {
+                currentOutputKey?.let { config.setOutputAlarmMode(it, config.alarmVolumeMode) }
+                com.msp1974.vacompanion.audio.LayerVolume.alarmDigital = config.alarmVolumeMode == "digital"
             }
             // Playing started or stopped: tell HA at once, not only at the next capabilities.
             "playerNowPlaying" -> if (config.playerPlaying != lastPlayerPlayingSent) sendPlayerStatus()

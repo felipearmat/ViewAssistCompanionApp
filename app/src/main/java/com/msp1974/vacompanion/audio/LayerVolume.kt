@@ -12,10 +12,15 @@ import kotlin.math.pow
  * thinking and feedback sounds) and the alarm at the same loudness on every step, measured by the
  * calibration (29/11). In "digital" mode the app applies those streams' own step as a gain on what
  * it plays - [dbPerStep] dB per step below the top, silence at 0 - so the layer still follows its
- * volume; in "step" mode (default) Android's step does it and the gain is 1.
+ * volume; in "step" mode (default) Android's step does it and the gain is 1. The voice and the
+ * alarm have a mode each: on a Redmi Note 11 with a JBL Flip 4 the voice follows its step and the
+ * alarm doesn't.
  */
 object LayerVolume {
-    @Volatile var digital = false
+    /** Voice layer (notification stream: the assistant's voice, thinking and feedback sounds). */
+    @Volatile var voiceDigital = false
+    /** Alarm layer. */
+    @Volatile var alarmDigital = false
     @Volatile var dbPerStep = 3f
 
     /** Pure mapping, so it is unit tested: the gain for step [index] of [max]. */
@@ -26,13 +31,13 @@ object LayerVolume {
         return 10f.pow(db / 20f)
     }
 
-    /** Gain for what plays on [stream] now: 1 unless in digital mode. */
-    fun gain(context: Context, stream: Int): Float {
+    /** Gain for what plays on [stream] now, when [digital]; else 1. */
+    fun gain(context: Context, stream: Int, digital: Boolean): Float {
         if (!digital) return 1f
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         return gainFor(am.getStreamVolume(stream), am.getStreamMaxVolume(stream))
     }
 
-    fun voice(context: Context) = gain(context, AudioManager.STREAM_NOTIFICATION)
-    fun alarm(context: Context) = gain(context, AudioManager.STREAM_ALARM)
+    fun voice(context: Context) = gain(context, AudioManager.STREAM_NOTIFICATION, voiceDigital)
+    fun alarm(context: Context) = gain(context, AudioManager.STREAM_ALARM, alarmDigital)
 }
