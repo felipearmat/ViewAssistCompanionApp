@@ -145,7 +145,13 @@ object TestTone {
         aec: Boolean = false, aecDelayMs: Int = 0, voiceEq: String = "",
     ): JsonObject =
         withContext(Dispatchers.IO) {
-            val lvl = level.coerceIn(0f, 1f).toDouble()
+            // The layer's digital gain where this output needs it (audio.LayerVolume), as for real.
+            val layerGain = when (stream) {
+                "music" -> 1f
+                "alarm" -> LayerVolume.alarm(context)
+                else -> LayerVolume.voice(context)
+            }
+            val lvl = (level.coerceIn(0f, 1f) * layerGain).toDouble()
             // The echo test plays at the microphone's rate, so the reference is exactly what plays.
             val rate = if (aec) MIC_RATE else RATE
             val sig = signal(kind, if (aec) seconds.coerceAtLeast(3f) else seconds, rate)
@@ -255,7 +261,11 @@ object TestTone {
             val aecOut = synchronized(lock) { join(cancelled) }
             val fed = synchronized(lock) { fedNanos.toLongArray() }
             withContext(Dispatchers.Default) {
-                val result = analyse(kind, stream, level, outDb, base, rec, recStart, start, context)
+                val analysed = analyse(kind, stream, level, outDb, base, rec, recStart, start, context)
+                val result = if (!LayerVolume.digital || stream == "music") analysed else buildJsonObject {
+                    analysed.forEach { (k, v) -> put(k, v) }
+                    put("layer_gain", Math.round(layerGain * 1000) / 1000f)
+                }
                 if (echo == null) return@withContext result
                 buildJsonObject {
                     result.forEach { (k, v) -> put(k, v) }
@@ -290,30 +300,33 @@ object TestTone {
         val rawDb = rmsDb(rec, from, to)
         val aecDb = rmsDb(aecOut, from, to)
 
-        // Where each reference frame sat on the microphone's clock: correlating that with the
-        // microphone gives the delay from the reference being handed over to the echo arriving.
-        val frame = WebRtcMicProcessor.FRAME_SAMPLES
-        val timeline = DoubleArray(rec.size)
-        for (i in fed.indices) {
-            val at = ((fed[i] - recStart) * MIC_RATE / 1_000_000_000L).toInt()
-            for (j in 0 until frame) {
-                val idx = at + j
-                if (idx in timeline.indices) timeline[idx] = pcm[i * frame + j] / 32768.0
-            }
-        }
-        val micD = DoubleArray(rec.size) { rec[it] / 32768.0 }
-        val lag = Measure.bestLag(timeline, micD, MIC_RATE * MAX_LATENCY_MS / 1000)
+        // Two delays, measured apart so the poll's jitter can't blur a waveform match:
+        // (1) when each 10 ms of the sound was presented by Android (the moment the echo
+        //     reference is released, as for Sendspin music), from the start of writing: median;
+        // (2) when the microphone heard the sound, from the start of writing, by correlating it
+        //     with the sound itself (both first-differenced, so pink noise gives a sharp peak).
+        // The echo reaches the microphone (2) - (1) after its reference is released.
+        val frameMs = WebRtcMicProcessor.FRAME_SAMPLES * 1000.0 / MIC_RATE
+        val presented = fed.indices.map { (fed[it] - start) / 1_000_000.0 - it * frameMs }.sorted()
+        val presentedMs = if (presented.isEmpty()) null else presented[presented.size / 2]
+        fun diff(x: DoubleArray) = DoubleArray(maxOf(0, x.size - 1)) { x[it + 1] - x[it] }
+        val ref = diff(DoubleArray(pcm.size) { pcm[it] / 32768.0 })
+        val heard = diff(DoubleArray(maxOf(0, rec.size - startOffset)) { rec[startOffset + it] / 32768.0 })
+        val lag = Measure.bestLag(ref, heard, MIC_RATE * MAX_LATENCY_MS / 1000)
         return buildJsonObject {
             rawDb?.let { put("mic_rms_dbfs_aec_window", r1(it)) }
             aecDb?.let { put("aec_mic_rms_dbfs", r1(it)) }
             if (rawDb != null && aecDb != null) put("erle_db", r1(rawDb - aecDb))
+            presentedMs?.let { put("presented_ms", Math.round(it).toInt()) }
             if (lag != null) {
-                val totalMs = lag.first * 1000 / MIC_RATE
+                val acousticMs = lag.first * 1000 / MIC_RATE
+                put("acoustic_ms", acousticMs)
                 put("ref_correlation", r1(lag.second))
-                if (lag.second >= Measure.MIN_PEAK_RATIO) {
+                if (lag.second >= Measure.MIN_PEAK_RATIO && presentedMs != null) {
+                    val afterRelease = (acousticMs - presentedMs).toInt()
                     // What is left after the delay already applied (negative = reference too late).
-                    put("ref_delay_ms", totalMs - delayMs)
-                    put("aec_delay_hint_ms", (((totalMs - AEC_LEAD_MS) / 10) * 10).coerceIn(0, 1000))
+                    put("ref_delay_ms", afterRelease - delayMs)
+                    put("aec_delay_hint_ms", (((afterRelease - AEC_LEAD_MS) / 10) * 10).coerceIn(0, 1000))
                 } else {
                     put("ref_delay_ms", kotlinx.serialization.json.JsonNull)
                     put("aec_delay_hint_ms", kotlinx.serialization.json.JsonNull)
@@ -411,6 +424,12 @@ object TestTone {
             put("mic_rms_dbfs", r1(dbfs(rms(rec))))
             if (peak > 0) put("mic_peak_dbfs", r1(dbfs(peak / 32768.0)))
             put("mic_rms_dbfs_before", r1(dbfs(rms(base))))
+            // The sound alone: the noise before taken out in power, and by how much it stood out
+            // (a measure less than ~10 dB above the noise mostly measures the noise).
+            val recPow = rms(rec).let { it * it }
+            val basePow = rms(base).let { it * it }
+            if (basePow > 0) put("snr_db", r1(10 * kotlin.math.log10((recPow + 1e-18) / basePow).toFloat()))
+            if (recPow > basePow) put("mic_rms_net_dbfs", r1(dbfs(sqrt(recPow - basePow))))
             if (baseBlockPeak > 0) put("mic_peak_dbfs_before", r1(dbfs(baseBlockPeak / 32768.0)))
             put("mic_clip_pct", if (rec.isEmpty()) 0f else Math.round(clipped * 10000f / rec.size) / 100f)
             put("mic_source", if (MeasureMode.active) MeasureMode.sourceName(context) else "normal")

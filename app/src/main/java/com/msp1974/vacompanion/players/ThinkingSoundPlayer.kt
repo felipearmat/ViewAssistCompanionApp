@@ -83,6 +83,7 @@ class ThinkingSoundPlayer(private val context: Context, private val config: APPC
             p.setMediaItems(items)
             p.setPreferredAudioDevice(AudioOutputRouter.resolvePreferredDevice(context, config))
             p.prepare()
+            p.volume = com.msp1974.vacompanion.audio.LayerVolume.voice(context)
             p.play()
             handler.removeCallbacks(timeout)
             handler.postDelayed(timeout, MAX_DURATION_MS)

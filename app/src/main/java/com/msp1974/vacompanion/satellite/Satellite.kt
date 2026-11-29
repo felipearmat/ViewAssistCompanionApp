@@ -1276,6 +1276,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     private fun applyOutputAec() {
         val key = outputKey()
         WebRtcMicProcessor.renderDelayMs = config.aecDelayMs
+        com.msp1974.vacompanion.audio.LayerVolume.digital = config.layerVolumeMode == "digital"
+        com.msp1974.vacompanion.audio.LayerVolume.dbPerStep = config.layerDbPerStep
         if (key == null || key == currentOutputKey) return
         currentOutputKey = key
         config.outputAec(key)?.let { saved ->
@@ -1298,6 +1300,13 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             config.voiceEq = eq
         }
         sendSetting("voice_eq", config.voiceEq)
+        val mode = config.outputLayerMode(key) ?: "step"
+        if (mode != config.layerVolumeMode) {
+            Timber.i("Layer volume mode '$mode' for output $key")
+            config.layerVolumeMode = mode
+        }
+        com.msp1974.vacompanion.audio.LayerVolume.digital = config.layerVolumeMode == "digital"
+        sendSetting("layer_volume_mode", config.layerVolumeMode)
         // HA keeps the calibration per speaker: it hears which output this is, and what it has,
         // on every change (and at each capabilities), even when nothing was saved for it.
         sendOutputStatus()
@@ -1317,6 +1326,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     put("output_type", if (AudioOutputRouter.isBluetoothOutput(context, config)) "bluetooth" else "other")
                     put("aec_delay_ms", config.aecDelayMs)
                     put("voice_eq", config.voiceEq)
+                    put("layer_volume_mode", config.layerVolumeMode)
+                    put("layer_db_per_step", config.layerDbPerStep)
                 }
             })
         }.onFailure { Timber.w(it, "Unable to send output status") }
@@ -1893,6 +1904,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 WebRtcMicProcessor.renderDelayMs = config.aecDelayMs
             }
             "voiceEq" -> currentOutputKey?.let { config.setOutputVoiceEq(it, config.voiceEq) }
+            "layerVolumeMode" -> {
+                currentOutputKey?.let { config.setOutputLayerMode(it, config.layerVolumeMode) }
+                com.msp1974.vacompanion.audio.LayerVolume.digital = config.layerVolumeMode == "digital"
+            }
             // Playing started or stopped: tell HA at once, not only at the next capabilities.
             "playerNowPlaying" -> if (config.playerPlaying != lastPlayerPlayingSent) sendPlayerStatus()
             // Another device heard the user much louder and answers instead: stop this one.

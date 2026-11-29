@@ -99,7 +99,8 @@ class VoicePlayerService : Service(), EventListener {
         // of them and the music player can no longer create its own track (error -12).
         releaseTrack()
         mediaPlayer = createPlayer(rate, width, channels)
-        mediaPlayer?.setVolume(1.0f)
+        // 1, unless this output plays the voice layer by digital gain (audio.LayerVolume).
+        mediaPlayer?.setVolume(com.msp1974.vacompanion.audio.LayerVolume.voice(this))
         applyVoiceGain()
         mediaPlayer?.let { voiceEq = com.msp1974.vacompanion.audio.VoiceEq.attach(it.audioSessionId, config.voiceEq) }
 
@@ -210,7 +211,7 @@ class VoicePlayerService : Service(), EventListener {
 
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                         hasAudioFocus = false
-                        mediaPlayer?.setVolume(0.2f)
+                        mediaPlayer?.setVolume(0.2f * com.msp1974.vacompanion.audio.LayerVolume.voice(this@VoicePlayerService))
                     }
                 }
             }
