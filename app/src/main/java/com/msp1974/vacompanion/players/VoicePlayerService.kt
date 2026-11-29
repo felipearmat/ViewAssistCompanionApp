@@ -101,6 +101,7 @@ class VoicePlayerService : Service(), EventListener {
         mediaPlayer = createPlayer(rate, width, channels)
         mediaPlayer?.setVolume(1.0f)
         applyVoiceGain()
+        mediaPlayer?.let { voiceEq = com.msp1974.vacompanion.audio.VoiceEq.attach(it.audioSessionId, config.voiceEq) }
 
         try {
             mediaPlayer?.play()
@@ -152,6 +153,9 @@ class VoicePlayerService : Service(), EventListener {
     // boosts, so the voice doesn't clip.
     private var loudness: LoudnessEnhancer? = null
 
+    // The voice EQ of the output in use (voice_eq), from the calibration.
+    private var voiceEq: com.msp1974.vacompanion.audio.VoiceEq.Handle? = null
+
     private fun applyVoiceGain() {
         val gainDb = config.voiceGainDb
         if (gainDb <= 0) return
@@ -169,6 +173,8 @@ class VoicePlayerService : Service(), EventListener {
     private fun releaseTrack() {
         loudness?.let { runCatching { it.release() } }
         loudness = null
+        voiceEq?.release()
+        voiceEq = null
         isReady = false
         isPlaying = false
         val track = mediaPlayer ?: return

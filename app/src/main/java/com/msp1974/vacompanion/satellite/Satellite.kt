@@ -26,6 +26,7 @@ import com.msp1974.vacompanion.device.DeviceManager
 import com.msp1974.vacompanion.device.VolumeObserver
 import com.msp1974.vacompanion.ui.DiagnosticInfo
 import com.msp1974.vacompanion.audio.AudioInRouter
+import com.msp1974.vacompanion.audio.WebRtcMicProcessor
 import com.msp1974.vacompanion.utils.Event
 import com.msp1974.vacompanion.utils.FirebaseManager
 import com.msp1974.vacompanion.utils.Helpers
@@ -1110,7 +1111,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     if (seconds > 0) startMeasureMode(seconds.coerceAtMost(MEASURE_MODE_MAX_SECONDS))
                     else stopMeasureMode("stopped")
                 }
-                // {"kind": click|chirp|noise|pink, "stream": tts|music|alarm|notification, "level", "seconds"}
+                // {"kind": click|chirp|noise|pink|sweep, "stream": tts|music|alarm|notification,
+                //  "level", "seconds", "id", "aec", "aec_delay_ms"} -> status test_result (see handlePlayTest)
                 "play_test" -> scope.launch { handlePlayTest(payloadStr) }
                 "capture_stop" -> {
                     val session = if (payloadStr.isNotEmpty())
@@ -1263,16 +1265,34 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         return "${device.type}:${device.productName}"
     }
 
-    /** On an output change, applies the echo cancellation last chosen for that output, if any. */
+    /**
+     * On an output change, applies what was last chosen for that output: echo cancellation (if
+     * any was), and the calibration's echo reference delay and voice EQ (neutral if none).
+     */
     private fun applyOutputAec() {
-        val key = outputKey() ?: return
-        if (key == currentOutputKey) return
+        val key = outputKey()
+        WebRtcMicProcessor.renderDelayMs = config.aecDelayMs
+        if (key == null || key == currentOutputKey) return
         currentOutputKey = key
-        val saved = config.outputAec(key) ?: return
-        if (saved != config.echoCancellationEnabled) {
-            Timber.i("Echo cancellation ${if (saved) "on" else "off"} for output $key (as last chosen there)")
-            config.echoCancellationEnabled = saved
-            sendSetting("echo_cancellation", saved)
+        config.outputAec(key)?.let { saved ->
+            if (saved != config.echoCancellationEnabled) {
+                Timber.i("Echo cancellation ${if (saved) "on" else "off"} for output $key (as last chosen there)")
+                config.echoCancellationEnabled = saved
+                sendSetting("echo_cancellation", saved)
+            }
+        }
+        val delayMs = config.outputAecDelay(key) ?: 0
+        if (delayMs != config.aecDelayMs) {
+            Timber.i("Echo reference delay $delayMs ms for output $key")
+            config.aecDelayMs = delayMs
+            sendSetting("aec_delay_ms", delayMs)
+        }
+        WebRtcMicProcessor.renderDelayMs = config.aecDelayMs
+        val eq = config.outputVoiceEq(key) ?: ""
+        if (eq != config.voiceEq) {
+            Timber.i("Voice EQ '${eq}' for output $key")
+            config.voiceEq = eq
+            sendSetting("voice_eq", config.voiceEq)
         }
     }
 
@@ -1409,6 +1429,16 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         sendMeasureModeStatus(true, "started")
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val end = System.currentTimeMillis() + seconds * 1000L
+        // K-weighted loudness of the raw microphone: over each report, and over everything since
+        // what plays last changed (mic_loudness_int_db), so a whole song or answer can be compared.
+        val loudLock = Any()
+        val window = com.msp1974.vacompanion.audio.Measure.Loudness(16000)
+        val integrated = com.msp1974.vacompanion.audio.Measure.Loudness(16000)
+        val loudTap = com.msp1974.vacompanion.audio.RawMic.Tap { frame, _ ->
+            synchronized(loudLock) { window.add(frame); integrated.add(frame) }
+        }
+        com.msp1974.vacompanion.audio.RawMic.addTap(loudTap)
+        var lastPlaying: String? = null
         measureJob = scope.launch {
             try {
                 while (System.currentTimeMillis() < end) {
@@ -1419,6 +1449,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     }
                     val mic = microphone.level.medianDbfs(MEASURE_REPORT_MS) ?: continue
                     val playing = currentlyPlaying()
+                    val (winDb, winS, intDb, intS) = synchronized(loudLock) {
+                        if (playing != lastPlaying) { integrated.reset(); lastPlaying = playing }
+                        val r = LoudnessReport(window.loudness, window.seconds, integrated.loudness, integrated.seconds)
+                        window.reset()
+                        r
+                    }
                     val stream = com.msp1974.vacompanion.audio.TestTone.streamTypeFor(if (playing == "player" || playing == "none") "music" else playing)
                     runCatching {
                         sendStatus(buildJsonObject {
@@ -1427,6 +1463,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                                 put("mic_source", source)
                                 put("playing", playing)
                                 put("mic_dbfs", Math.round(mic * 10) / 10f)
+                                winDb?.let { put("mic_loudness_db", Math.round(it * 10) / 10f) }
+                                put("loudness_s", Math.round(winS * 100) / 100f)
+                                intDb?.let { put("mic_loudness_int_db", Math.round(it * 10) / 10f) }
+                                put("loudness_int_s", Math.round(intS * 10) / 10f)
                                 put("mic_peak_dbfs", Math.round((microphone.level.peakDbfs(MEASURE_REPORT_MS) ?: mic) * 10) / 10f)
                                 com.msp1974.vacompanion.audio.RawMic.takeClipPct()?.let { put("mic_clip_pct", it) }
                                 put("stream_volume", audio.getStreamVolume(stream))
@@ -1438,6 +1478,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 }
                 stopMeasureMode("timeout", fromJob = true)
             } finally {
+                com.msp1974.vacompanion.audio.RawMic.removeTap(loudTap)
                 // Never left on, whatever ends this job.
                 if (com.msp1974.vacompanion.audio.MeasureMode.active && measureJob === coroutineContext[Job]) {
                     com.msp1974.vacompanion.audio.MeasureMode.set(false)
@@ -1445,6 +1486,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             }
         }
     }
+
+    private data class LoudnessReport(val windowDb: Float?, val windowS: Float, val intDb: Float?, val intS: Float)
 
     private fun stopMeasureMode(reason: String, fromJob: Boolean = false) {
         val wasActive = com.msp1974.vacompanion.audio.MeasureMode.active
@@ -1478,22 +1521,33 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         else -> "none"
     }
 
+    /**
+     * play_test: a test sound (audio.TestTone), answered with status test_result carrying the
+     * same "id" HA sent. "sweep" and "aec" need measure mode on (raw microphone); "aec" is for the
+     * music layer only. A refusal is a test_result too, with "error", so HA never waits for it.
+     */
     private suspend fun handlePlayTest(payloadStr: String) {
-        val p = if (payloadStr.isNotEmpty()) Json.parseToJsonElement(payloadStr).jsonObject else null
-        val kind = p?.get("kind")?.jsonPrimitive?.contentOrNull?.takeIf { it in listOf("click", "chirp", "noise", "pink") } ?: "click"
+        val p = runCatching { if (payloadStr.isNotEmpty()) Json.parseToJsonElement(payloadStr).jsonObject else null }.getOrNull()
+        val kind = p?.get("kind")?.jsonPrimitive?.contentOrNull?.takeIf { it in listOf("click", "chirp", "noise", "pink", "sweep") } ?: "click"
         val stream = p?.get("stream")?.jsonPrimitive?.contentOrNull
             ?.takeIf { it in listOf("tts", "music", "alarm", "notification") } ?: "tts"
         val level = (p?.get("level")?.jsonPrimitive?.floatOrNull ?: 0.1f).coerceIn(0f, 1f)
         val seconds = (p?.get("seconds")?.jsonPrimitive?.floatOrNull ?: 2f).coerceIn(0.5f, 10f)
+        val id = p?.get("id")?.jsonPrimitive?.contentOrNull?.take(64)
+        val aec = p?.get("aec")?.jsonPrimitive?.booleanOrNull ?: false
+        val aecDelay = (p?.get("aec_delay_ms")?.jsonPrimitive?.floatOrNull?.toInt() ?: config.aecDelayMs).coerceIn(0, 1000)
         val busy = when {
             audioPipeline != null && isResponding() -> "conversation in progress"
             currentlyPlaying() != "none" -> "already playing ${currentlyPlaying()}"
+            (kind == "sweep" || aec) && !com.msp1974.vacompanion.audio.MeasureMode.active -> "measure_mode_off"
+            aec && stream != "music" -> "aec_needs_music"
+            aec && kind !in listOf("noise", "pink", "sweep") -> "aec_needs_noise_pink_or_sweep"
             else -> null
         }
         val result = if (busy != null) {
-            buildJsonObject { put("kind", kind); put("stream", stream); put("error", busy) }
+            buildJsonObject { put("kind", kind); put("stream", stream); if (aec) put("aec", true); put("error", busy) }
         } else {
-            com.msp1974.vacompanion.audio.TestTone.play(context, config, kind, stream, level, seconds)
+            com.msp1974.vacompanion.audio.TestTone.play(context, config, kind, stream, level, seconds, aec, aecDelay, config.voiceEq)
         }
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val type = com.msp1974.vacompanion.audio.TestTone.streamTypeFor(stream)
@@ -1501,6 +1555,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         runCatching {
             sendStatus(buildJsonObject {
                 putJsonObject("test_result") {
+                    id?.let { put("id", it) }
                     result.forEach { (k, v) -> put(k, v) }
                     put("output", outputId)
                     put("output_type", if (AudioOutputRouter.isBluetoothOutput(context, config)) "bluetooth" else "other")
@@ -1771,6 +1826,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     if (audioPipeline == null && !isResponding()) restartWakeWordDetection()
                 }
             }
+            // Calibration results for the output in use: remember them there; the delay applies now.
+            "aecDelayMs" -> {
+                currentOutputKey?.let { config.setOutputAecDelay(it, config.aecDelayMs) }
+                WebRtcMicProcessor.renderDelayMs = config.aecDelayMs
+            }
+            "voiceEq" -> currentOutputKey?.let { config.setOutputVoiceEq(it, config.voiceEq) }
             // Playing started or stopped: tell HA at once, not only at the next capabilities.
             "playerNowPlaying" -> if (config.playerPlaying != lastPlayerPlayingSent) sendPlayerStatus()
             // Another device heard the user much louder and answers instead: stop this one.

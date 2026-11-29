@@ -20,22 +20,41 @@ class WebRtcMicProcessor(
     private val processFrame: (samples: ShortArray, offset: Int) -> Int,
     private val closeNative: () -> Unit,
     private val processRender: ((samples: ShortArray, offset: Int) -> Int)? = null,
+    useEchoReference: Boolean = true,
 ) : AutoCloseable {
 
     private var closed = false
 
     // Far-end frames go into the same native instance, serialised with capture and close.
     private val renderSink = EchoReference.Sink { frame -> render(frame) }
+    private val listening = processRender != null && useEchoReference
 
     init {
-        if (processRender != null) EchoReference.addSink(renderSink)
+        if (listening) EchoReference.addSink(renderSink)
     }
 
+    // The reference can be held back by [renderDelayMs] (aec_delay_ms, per output) for outputs
+    // whose own delay - a Bluetooth speaker's half second - is more than the canceller finds by
+    // itself. Held frames are dropped after a gap, so an old song never meets a new one.
+    private val delayed = ArrayDeque<ShortArray>()
+    private var lastRenderNanos = 0L
+
+    /** This instance's own reference delay in ms (the echo test's), instead of [renderDelayMs]. */
+    @Volatile var delayOverrideMs: Int? = null
+
+    /** A 10 ms far-end frame, held back by the current [renderDelayMs]. */
     @Synchronized
-    private fun render(frame: ShortArray) {
-        if (closed) return
-        val result = processRender?.invoke(frame, 0) ?: return
-        if (result != 0) Timber.w("WebRTC render frame processing returned $result")
+    fun render(frame: ShortArray) {
+        if (closed || processRender == null) return
+        val now = System.nanoTime()
+        if (now - lastRenderNanos > GAP_NANOS) delayed.clear()
+        lastRenderNanos = now
+        val hold = ((delayOverrideMs ?: renderDelayMs) / 10).coerceIn(0, MAX_DELAY_MS / 10)
+        delayed.addLast(frame.copyOf())
+        while (delayed.size > hold) {
+            val result = processRender.invoke(delayed.removeFirst(), 0)
+            if (result != 0) Timber.w("WebRTC render frame processing returned $result")
+        }
     }
 
     /**
@@ -65,13 +84,19 @@ class WebRtcMicProcessor(
     override fun close() {
         if (closed) return
         closed = true
-        if (processRender != null) EchoReference.removeSink(renderSink)
+        if (listening) EchoReference.removeSink(renderSink)
+        delayed.clear()
         runCatching { closeNative() }
     }
 
     companion object {
         /** 10 ms at 16 kHz. */
         const val FRAME_SAMPLES = 160
+
+        /** Extra delay of the echo reference, in ms (aec_delay_ms of the output in use; 0 = none). */
+        @Volatile var renderDelayMs = 0
+        const val MAX_DELAY_MS = 1000
+        private const val GAP_NANOS = 200_000_000L
 
         /** [samples] made [gainDb] louder (or quieter, if negative), without wrapping when it clips. */
         fun applyGainDb(samples: ShortArray, gainDb: Float): ShortArray {
@@ -107,6 +132,27 @@ class WebRtcMicProcessor(
         } catch (t: Throwable) {
             // Includes UnsatisfiedLinkError, which is an Error, not an Exception.
             Timber.e(t, "WebRTC audio processing is not available on this device")
+            null
+        }
+
+        /**
+         * An echo canceller alone (no noise suppression, gain control or high-pass), fed by the
+         * caller with [render] instead of [EchoReference]: for the calibration's echo test, which
+         * measures how much of a test sound it takes out, without touching the microphone in use.
+         */
+        fun createEchoTest(): WebRtcMicProcessor? = try {
+            val config = WebRtcApm.Config().apply {
+                aecEnabled = true
+                nsEnabled = false
+                agcEnabled = false
+                hpfEnabled = false
+                transientSuppressionEnabled = false
+                vadEnabled = false
+            }
+            val apm = WebRtcApm(config)
+            WebRtcMicProcessor(apm::processCaptureStream, apm::close, apm::processRenderStream, useEchoReference = false)
+        } catch (t: Throwable) {
+            Timber.e(t, "WebRTC echo test is not available on this device")
             null
         }
     }
