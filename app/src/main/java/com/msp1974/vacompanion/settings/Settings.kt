@@ -502,6 +502,24 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != v) eventBroadcaster.notifyEvent(Event("layerVolumeMode", old, v))
         }
 
+    fun outputAlarmMode(key: String): String? = outputMap("output_alarm_mode")[key]?.jsonPrimitive?.contentOrNull
+    fun setOutputAlarmMode(key: String, mode: String) {
+        val map = outputMap("output_alarm_mode")
+        map[key] = kotlinx.serialization.json.JsonPrimitive(mode)
+        sharedPrefs.edit { putString("output_alarm_mode", kotlinx.serialization.json.JsonObject(map).toString()) }
+    }
+
+    // The same for the alarm layer, separately: on some outputs the voice follows its step and
+    // the alarm doesn't (layer_volume_mode is the voice's).
+    var alarmVolumeMode: String
+        get() = this.sharedPrefs.getString("alarm_volume_mode", "step").takeIf { it == "digital" } ?: "step"
+        set(value) {
+            val old = alarmVolumeMode
+            val v = if (value == "digital") "digital" else "step"
+            this.sharedPrefs.edit { putString("alarm_volume_mode", v) }
+            if (old != v) eventBroadcaster.notifyEvent(Event("alarmVolumeMode", old, v))
+        }
+
     // dB per volume step below the top in "digital" mode (0.5-10, default 3).
     var layerDbPerStep: Float
         get() = this.sharedPrefs.getFloat("layer_db_per_step", 3f).coerceIn(0.5f, 10f)
@@ -960,6 +978,7 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["aec_delay_ms"]?.jsonPrimitive?.floatOrNull?.let { aecDelayMs = it.toInt() }
         settings["voice_eq"]?.jsonPrimitive?.contentOrNull?.let { voiceEq = it }
         settings["layer_volume_mode"]?.jsonPrimitive?.contentOrNull?.let { layerVolumeMode = it }
+        settings["alarm_volume_mode"]?.jsonPrimitive?.contentOrNull?.let { alarmVolumeMode = it }
         settings["layer_db_per_step"]?.jsonPrimitive?.floatOrNull?.let { layerDbPerStep = it }
         settings["local_end_of_speech"]?.jsonPrimitive?.booleanOrNull?.let { localEndOfSpeech = it }
         settings["finished_speaking_detection"]?.jsonPrimitive?.contentOrNull?.let { finishedSpeakingDetection = it }

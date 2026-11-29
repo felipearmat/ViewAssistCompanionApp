@@ -262,7 +262,8 @@ object TestTone {
             val fed = synchronized(lock) { fedNanos.toLongArray() }
             withContext(Dispatchers.Default) {
                 val analysed = analyse(kind, stream, level, outDb, base, rec, recStart, start, context)
-                val result = if (!LayerVolume.digital || stream == "music") analysed else buildJsonObject {
+                val digitalHere = if (stream == "alarm") LayerVolume.alarmDigital else LayerVolume.voiceDigital
+                val result = if (!digitalHere || stream == "music") analysed else buildJsonObject {
                     analysed.forEach { (k, v) -> put(k, v) }
                     put("layer_gain", Math.round(layerGain * 1000) / 1000f)
                 }
