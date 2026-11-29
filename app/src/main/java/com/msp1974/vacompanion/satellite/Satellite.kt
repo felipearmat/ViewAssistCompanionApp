@@ -207,6 +207,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         eventHandler.applyVolumes()
 
         volumeObserver =VolumeObserver(context) { musicVolume, notificationVolume, alarmVolume ->
+            // A test sound on a chosen volume step (play_test "step") changes it only for a moment:
+            // HA isn't told, so its volume mixer doesn't follow a step that is about to be undone.
+            if (volumeReportPaused) return@VolumeObserver
             if (config.musicVolume != musicVolume) {
                 config.musicVolume = musicVolume
                 sendSetting("music_volume", musicVolume)
@@ -1252,6 +1255,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             sendPlayerStatus()
         }
         sendBtBattery()
+        sendOutputStatus()
     }
 
     @Volatile private var lastPlayerPlayingSent: Boolean? = null
@@ -1285,15 +1289,37 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         if (delayMs != config.aecDelayMs) {
             Timber.i("Echo reference delay $delayMs ms for output $key")
             config.aecDelayMs = delayMs
-            sendSetting("aec_delay_ms", delayMs)
         }
+        sendSetting("aec_delay_ms", config.aecDelayMs)
         WebRtcMicProcessor.renderDelayMs = config.aecDelayMs
         val eq = config.outputVoiceEq(key) ?: ""
         if (eq != config.voiceEq) {
             Timber.i("Voice EQ '${eq}' for output $key")
             config.voiceEq = eq
-            sendSetting("voice_eq", config.voiceEq)
         }
+        sendSetting("voice_eq", config.voiceEq)
+        // HA keeps the calibration per speaker: it hears which output this is, and what it has,
+        // on every change (and at each capabilities), even when nothing was saved for it.
+        sendOutputStatus()
+    }
+
+    @Volatile private var volumeReportPaused = false
+    @Volatile private var testRunning = false
+
+    /** status "output": the output in use ("type:name", as the app keeps settings by) and its calibration. */
+    private fun sendOutputStatus() {
+        val key = currentOutputKey ?: outputKey() ?: return
+        runCatching {
+            sendStatus(buildJsonObject {
+                putJsonObject("output") {
+                    put("output_key", key)
+                    put("output", AudioOutputRouter.activeOutputId(context, config))
+                    put("output_type", if (AudioOutputRouter.isBluetoothOutput(context, config)) "bluetooth" else "other")
+                    put("aec_delay_ms", config.aecDelayMs)
+                    put("voice_eq", config.voiceEq)
+                }
+            })
+        }.onFailure { Timber.w(it, "Unable to send output status") }
     }
 
     // Battery of the connected Bluetooth speaker as Android knows it (often unknown for speakers).
@@ -1472,6 +1498,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                                 put("stream_volume", audio.getStreamVolume(stream))
                                 put("stream_max", audio.getStreamMaxVolume(stream))
                                 put("output", AudioOutputRouter.activeOutputId(context, config))
+                                outputKey()?.let { put("output_key", it) }
                             }
                         })
                     }
@@ -1536,7 +1563,13 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         val id = p?.get("id")?.jsonPrimitive?.contentOrNull?.take(64)
         val aec = p?.get("aec")?.jsonPrimitive?.booleanOrNull ?: false
         val aecDelay = (p?.get("aec_delay_ms")?.jsonPrimitive?.floatOrNull?.toInt() ?: config.aecDelayMs).coerceIn(0, 1000)
+        // "step": the layer's Android volume step for this test only (restored after it).
+        val step = p?.get("step")?.jsonPrimitive?.floatOrNull?.toInt()
+        // "apply_player_gain": the music test also gets the player's current digital volume.
+        val playerGain = if (p?.get("apply_player_gain")?.jsonPrimitive?.booleanOrNull == true && stream == "music")
+            com.msp1974.vacompanion.sendspin.SendspinAudioOutput.lastGain else null
         val busy = when {
+            testRunning -> "test in progress"
             audioPipeline != null && isResponding() -> "conversation in progress"
             currentlyPlaying() != "none" -> "already playing ${currentlyPlaying()}"
             (kind == "sweep" || aec) && !com.msp1974.vacompanion.audio.MeasureMode.active -> "measure_mode_off"
@@ -1544,14 +1577,39 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             aec && kind !in listOf("noise", "pink", "sweep") -> "aec_needs_noise_pink_or_sweep"
             else -> null
         }
-        val result = if (busy != null) {
-            buildJsonObject { put("kind", kind); put("stream", stream); if (aec) put("aec", true); put("error", busy) }
-        } else {
-            com.msp1974.vacompanion.audio.TestTone.play(context, config, kind, stream, level, seconds, aec, aecDelay, config.voiceEq)
-        }
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val type = com.msp1974.vacompanion.audio.TestTone.streamTypeFor(stream)
         val outputId = AudioOutputRouter.activeOutputId(context, config)
+        var usedStep = audio.getStreamVolume(type)
+        val result = if (busy != null) {
+            buildJsonObject { put("kind", kind); put("stream", stream); if (aec) put("aec", true); put("error", busy) }
+        } else {
+            val previous = audio.getStreamVolume(type)
+            val wanted = step?.coerceIn(0, audio.getStreamMaxVolume(type))
+            testRunning = true
+            try {
+                if (wanted != null && wanted != previous) {
+                    volumeReportPaused = true
+                    runCatching { audio.setStreamVolume(type, wanted, 0) }
+                }
+                usedStep = audio.getStreamVolume(type)
+                com.msp1974.vacompanion.audio.TestTone.play(
+                    context, config, kind, stream, (level * (playerGain ?: 1f)).coerceIn(0f, 1f), seconds, aec, aecDelay, config.voiceEq,
+                )
+            } finally {
+                // Always back to the step before, however the test ends (error, cancelled, measure
+                // mode over): a test never leaves the device louder.
+                if (wanted != null && wanted != previous) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        runCatching { audio.setStreamVolume(type, previous, 0) }
+                        // The observer hears about it on the main thread a moment later: wait for that.
+                        delay(VOLUME_REPORT_SETTLE_MS)
+                        volumeReportPaused = false
+                    }
+                }
+                testRunning = false
+            }
+        }
         runCatching {
             sendStatus(buildJsonObject {
                 putJsonObject("test_result") {
@@ -1559,7 +1617,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     result.forEach { (k, v) -> put(k, v) }
                     put("output", outputId)
                     put("output_type", if (AudioOutputRouter.isBluetoothOutput(context, config)) "bluetooth" else "other")
-                    put("stream_volume", audio.getStreamVolume(type))
+                    outputKey()?.let { put("output_key", it) }
+                    playerGain?.let { put("player_gain", Math.round(it * 1000) / 1000f) }
+                    put("stream_volume", usedStep)
                     put("stream_max", audio.getStreamMaxVolume(type))
                 }
             })
@@ -1660,6 +1720,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                             put("stream_max", audio.getStreamMaxVolume(stream))
                             put("output", outputId)
                             put("output_type", outputType)
+                            outputKey()?.let { put("output_key", it) }
                         }
                     })
                 }.onFailure { Timber.w(it, "Unable to send output level") }
@@ -1891,6 +1952,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         // Measure mode: longest time HA can ask for, and how often it reports.
         const val MEASURE_MODE_MAX_SECONDS = 120
         const val MEASURE_REPORT_MS = 250L
+        const val VOLUME_REPORT_SETTLE_MS = 600L
         // Pause before listening again after HA audio closed a conversation, so that HA, if it is
         // itself asking to listen, goes first.
         const val REOPEN_GRACE_MS = 700L
