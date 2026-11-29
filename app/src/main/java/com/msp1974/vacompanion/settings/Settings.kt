@@ -453,6 +453,47 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != value) eventBroadcaster.notifyEvent(Event("echoCancellationEnabled", old, value))
         }
 
+    // Calibration results per output ("type:name"), each a JSON map in its own preference: the
+    // echo reference delay (aec_delay_ms) and the voice EQ (voice_eq) that suit one speaker are
+    // wrong for another, so an output without a saved value gets the neutral one (0 / none).
+    private fun outputMap(pref: String): MutableMap<String, kotlinx.serialization.json.JsonElement> = runCatching {
+        Json.parseToJsonElement(sharedPrefs.getString(pref, "{}") ?: "{}").jsonObject.toMutableMap()
+    }.getOrDefault(mutableMapOf())
+
+    fun outputAecDelay(key: String): Int? = outputMap("output_aec_delay")[key]?.jsonPrimitive?.intOrNull
+    fun setOutputAecDelay(key: String, ms: Int) {
+        val map = outputMap("output_aec_delay")
+        map[key] = kotlinx.serialization.json.JsonPrimitive(ms)
+        sharedPrefs.edit { putString("output_aec_delay", kotlinx.serialization.json.JsonObject(map).toString()) }
+    }
+
+    fun outputVoiceEq(key: String): String? = outputMap("output_voice_eq")[key]?.jsonPrimitive?.contentOrNull
+    fun setOutputVoiceEq(key: String, eq: String) {
+        val map = outputMap("output_voice_eq")
+        map[key] = kotlinx.serialization.json.JsonPrimitive(eq)
+        sharedPrefs.edit { putString("output_voice_eq", kotlinx.serialization.json.JsonObject(map).toString()) }
+    }
+
+    // Extra delay of the echo canceller's reference, in ms (0-1000, 0 = the canceller finds it by
+    // itself), for the output in use. HA sets it from the calibration's echo test.
+    var aecDelayMs: Int
+        get() = this.sharedPrefs.getInt("aec_delay_ms", 0).coerceIn(0, 1000)
+        set(value) {
+            val old = aecDelayMs
+            this.sharedPrefs.edit { putInt("aec_delay_ms", value.coerceIn(0, 1000)) }
+            if (old != aecDelayMs) eventBroadcaster.notifyEvent(Event("aecDelayMs", old, aecDelayMs))
+        }
+
+    // The voice's EQ for the output in use ("125:-3,...,4000:1", "" = none), see audio.VoiceEq.
+    var voiceEq: String
+        get() = this.sharedPrefs.getString("voice_eq", "") ?: ""
+        set(value) {
+            val old = voiceEq
+            val v = com.msp1974.vacompanion.audio.VoiceEq.normalise(value)
+            this.sharedPrefs.edit { putString("voice_eq", v) }
+            if (old != v) eventBroadcaster.notifyEvent(Event("voiceEq", old, v))
+        }
+
     // Send Home Assistant the audio around each wake word detection, with its outcome, so the
     // wake word model can be retrained on real use. Off by default. Stored on the device, so it
     // survives a restart; HA can also push it.
@@ -890,6 +931,8 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["wake_word_clips"]?.jsonPrimitive?.booleanOrNull?.let { wakeWordClipsEnabled = it }
         settings["echo_cancellation"]?.jsonPrimitive?.booleanOrNull?.let { echoCancellationEnabled = it }
         settings["voice_gain"]?.jsonPrimitive?.floatOrNull?.let { voiceGainDb = it.toInt() }
+        settings["aec_delay_ms"]?.jsonPrimitive?.floatOrNull?.let { aecDelayMs = it.toInt() }
+        settings["voice_eq"]?.jsonPrimitive?.contentOrNull?.let { voiceEq = it }
         settings["local_end_of_speech"]?.jsonPrimitive?.booleanOrNull?.let { localEndOfSpeech = it }
         settings["finished_speaking_detection"]?.jsonPrimitive?.contentOrNull?.let { finishedSpeakingDetection = it }
         settings["volume_diagnostics"]?.jsonPrimitive?.booleanOrNull?.let { volumeDiagnostics = it }

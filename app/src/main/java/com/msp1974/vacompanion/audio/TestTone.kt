@@ -8,11 +8,14 @@ import android.media.AudioTrack
 import android.media.audiofx.LoudnessEnhancer
 import com.msp1974.vacompanion.settings.APPConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import timber.log.Timber
 import kotlin.math.PI
 import kotlin.math.abs
@@ -34,6 +37,13 @@ import kotlin.random.Random
  *  - "chirp": a 300 ms exponential sweep (200 Hz - 6 kHz); latency by cross-correlating the
  *    recording with the sweep, robust to the speaker's own level and tone processing.
  *  - "noise" (white) and "pink": steady noise for levels, `seconds` long.
+ *  - "sweep": a 2 s exponential (Farina) sweep, 60 Hz - 7 kHz; its impulse response gives the
+ *    latency, a signal-to-noise figure and the response per octave (bands_db), for the voice EQ.
+ * With `aec` (music layer, noise/pink/sweep) the sound is also fed, as it is presented, to an echo
+ * canceller of the test's own working on the raw microphone: how much of it that takes out
+ * (erle_db) and how far the microphone lags the reference (ref_delay_ms, aec_delay_hint_ms) tell
+ * HA the aec_delay_ms to set for the output. Every result carries the K-weighted loudness of what
+ * the microphone heard (mic_loudness_db over loudness_s), close to how loud it sounds to the ear.
  */
 object TestTone {
     private const val RATE = 48000
@@ -52,6 +62,15 @@ object TestTone {
     private const val BLOCK = MIC_RATE * 5 / 1000
     // Delays searched by the correlation.
     private const val MAX_LATENCY_MS = 900
+    private const val SWEEP_F0 = 60.0
+    private const val SWEEP_F1 = 7000.0
+    private const val SWEEP_S = 2.0
+    private const val SWEEP_TAIL_MS = 1000
+    // The echo canceller needs the reference a little ahead of the echo: the hint leaves this much.
+    private const val AEC_LEAD_MS = 30
+    private val inverseSweep16k: DoubleArray by lazy {
+        Measure.inverseSweep(Measure.sweep(MIC_RATE, SWEEP_F0, SWEEP_F1, SWEEP_S), SWEEP_F0, SWEEP_F1)
+    }
 
     private fun usageFor(stream: String) = when (stream) {
         "music" -> AudioAttributes.USAGE_MEDIA
@@ -89,8 +108,8 @@ object TestTone {
         }
     }
 
-    private fun noise(seconds: Float, pink: Boolean): DoubleArray {
-        val n = (RATE * seconds.coerceIn(0.5f, 10f)).toInt()
+    private fun noise(seconds: Float, pink: Boolean, rate: Int = RATE): DoubleArray {
+        val n = (rate * seconds.coerceIn(0.5f, 10f)).toInt()
         val rnd = Random(1)
         if (!pink) return DoubleArray(n) { rnd.nextDouble() * 2 - 1 }
         // Paul Kellet's pink filter, scaled to about the same peak as the white noise.
@@ -106,33 +125,53 @@ object TestTone {
         }
     }
 
-    private fun signal(kind: String, seconds: Float): DoubleArray = when (kind) {
-        "chirp" -> chirp(RATE) + DoubleArray(RATE * TAIL_MS / 1000)
-        "noise" -> noise(seconds, pink = false)
-        "pink" -> noise(seconds, pink = true)
-        else -> beep(RATE) + DoubleArray(RATE * TAIL_MS / 1000)
+    private fun signal(kind: String, seconds: Float, rate: Int): DoubleArray = when (kind) {
+        "chirp" -> chirp(rate) + DoubleArray(rate * TAIL_MS / 1000)
+        "noise" -> noise(seconds, pink = false, rate = rate)
+        "pink" -> noise(seconds, pink = true, rate = rate)
+        "sweep" -> Measure.sweep(rate, SWEEP_F0, SWEEP_F1, SWEEP_S) + DoubleArray(rate * SWEEP_TAIL_MS / 1000)
+        else -> beep(rate) + DoubleArray(rate * TAIL_MS / 1000)
     }
 
     private fun dbfs(rms: Double) = (20 * log10(rms + 1e-9)).toFloat().coerceAtLeast(-100f)
     private fun r1(v: Float) = Math.round(v * 10) / 10f
 
-    /** Plays the test and returns the test_result (without output fields, added by the caller). */
-    suspend fun play(context: Context, config: APPConfig, kind: String, stream: String, level: Float, seconds: Float): JsonObject =
+    /**
+     * Plays the test and returns the test_result (without output fields, added by the caller).
+     * [aec] runs the echo test (music layer only); [aecDelayMs] is the reference delay it uses.
+     */
+    suspend fun play(
+        context: Context, config: APPConfig, kind: String, stream: String, level: Float, seconds: Float,
+        aec: Boolean = false, aecDelayMs: Int = 0, voiceEq: String = "",
+    ): JsonObject =
         withContext(Dispatchers.IO) {
             val lvl = level.coerceIn(0f, 1f).toDouble()
-            val sig = signal(kind, seconds)
+            // The echo test plays at the microphone's rate, so the reference is exactly what plays.
+            val rate = if (aec) MIC_RATE else RATE
+            val sig = signal(kind, if (aec) seconds.coerceAtLeast(3f) else seconds, rate)
             val pcm = ShortArray(sig.size) { (sig[it] * lvl * 32767).toInt().toShort() }
             var outSq = 0.0
             for (s in pcm) outSq += (s / 32768.0) * (s / 32768.0)
             val outDb = dbfs(sqrt(outSq / pcm.size))
 
+            val echo = if (aec) WebRtcMicProcessor.createEchoTest()?.also { it.delayOverrideMs = aecDelayMs.coerceIn(0, 1000) } else null
+            if (aec && echo == null) {
+                return@withContext buildJsonObject { put("kind", kind); put("stream", stream); put("error", "echo_test_unavailable") }
+            }
+
             // Raw microphone: frames before the sound (baseline) and after it starts, with the
-            // time the first sample of the recording was heard.
+            // time the first sample of the recording was heard; with [aec], also each raw 10 ms
+            // frame after the test's echo canceller.
             val lock = Any()
             val before = ArrayList<ShortArray>()
             val after = ArrayList<ShortArray>()
+            val cancelled = ArrayList<ShortArray>()
+            val pending = ShortArray(WebRtcMicProcessor.FRAME_SAMPLES)
+            var pendingFill = 0
             var afterStartNanos = 0L
             var startNanos = 0L
+            // Reference frames handed to the echo canceller, and when.
+            val fedNanos = ArrayList<Long>()
             val tap = RawMic.Tap { frame, at ->
                 synchronized(lock) {
                     if (startNanos == 0L) {
@@ -142,20 +181,32 @@ object TestTone {
                         after.add(frame)
                     }
                 }
+                if (echo != null) {
+                    // Echo canceller on whole 10 ms frames (outside the lock: it takes time).
+                    for (v in frame) {
+                        pending[pendingFill++] = v
+                        if (pendingFill == pending.size) {
+                            val out = echo.process(pending)
+                            pendingFill = 0
+                            synchronized(lock) { if (startNanos != 0L) cancelled.add(out) }
+                        }
+                    }
+                }
             }
             RawMic.addTap(tap)
             var track: AudioTrack? = null
             var loudness: LoudnessEnhancer? = null
+            var eq: VoiceEq.Handle? = null
             try {
                 delay(BASELINE_MS)
                 track = AudioTrack.Builder()
                     .setAudioAttributes(AudioAttributes.Builder().setUsage(usageFor(stream))
                         .setContentType(if (stream == "music") AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build())
-                    .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE)
+                    .setAudioFormat(AudioFormat.Builder().setSampleRate(rate)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                     .setTransferMode(AudioTrack.MODE_STREAM)
-                    .setBufferSizeInBytes(AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT) * 2)
+                    .setBufferSizeInBytes(AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT) * 2)
                     .build()
                 AudioOutputRouter.routeIfNeeded(track, AudioOutputRouter.resolvePreferredDevice(context, config))
                 if (stream == "tts" && config.voiceGainDb > 0) {
@@ -163,26 +214,113 @@ object TestTone {
                         LoudnessEnhancer(track.audioSessionId).apply { setTargetGain(config.voiceGainDb * 100); enabled = true }
                     }.getOrNull()
                 }
-                track.play()
-                synchronized(lock) { startNanos = System.nanoTime() }
-                track.write(pcm, 0, pcm.size)
-                delay(pcm.size * 1000L / RATE + LISTEN_AFTER_MS)
+                // The voice's EQ too, so a test of the voice sounds like the voice.
+                if (stream == "tts") eq = VoiceEq.attach(track.audioSessionId, voiceEq)
+                val t = checkNotNull(track)
+                coroutineScope {
+                    // Echo test: hand each 10 ms of the sound to the canceller as it is presented.
+                    val feeder = if (echo != null) launch {
+                        val frame = WebRtcMicProcessor.FRAME_SAMPLES
+                        var fed = 0
+                        while (fed * frame + frame <= pcm.size) {
+                            val presented = runCatching { t.playbackHeadPosition }.getOrDefault(0)
+                            while (fed * frame + frame <= minOf(presented, pcm.size)) {
+                                echo.render(pcm.copyOfRange(fed * frame, fed * frame + frame))
+                                synchronized(lock) { fedNanos.add(System.nanoTime()) }
+                                fed++
+                            }
+                            delay(5)
+                        }
+                    } else null
+                    t.play()
+                    synchronized(lock) { startNanos = System.nanoTime() }
+                    t.write(pcm, 0, pcm.size)
+                    delay(pcm.size * 1000L / rate + LISTEN_AFTER_MS)
+                    feeder?.cancel()
+                }
             } catch (e: Exception) {
                 Timber.w(e, "Test tone failed")
                 return@withContext buildJsonObject { put("kind", kind); put("stream", stream); put("error", e.toString().take(200)) }
             } finally {
                 RawMic.removeTap(tap)
+                eq?.release()
                 loudness?.let { runCatching { it.release() } }
                 track?.let { runCatching { it.stop() }; runCatching { it.release() } }
+                echo?.close()
             }
 
             val (base, rec, recStart, start) = synchronized(lock) {
                 Quad(join(before), join(after), afterStartNanos, startNanos)
             }
+            val aecOut = synchronized(lock) { join(cancelled) }
+            val fed = synchronized(lock) { fedNanos.toLongArray() }
             withContext(Dispatchers.Default) {
-                analyse(kind, stream, level, outDb, base, rec, recStart, start, context)
+                val result = analyse(kind, stream, level, outDb, base, rec, recStart, start, context)
+                if (echo == null) return@withContext result
+                buildJsonObject {
+                    result.forEach { (k, v) -> put(k, v) }
+                    put("aec", true)
+                    put("aec_delay_ms", aecDelayMs.coerceIn(0, 1000))
+                    analyseEcho(pcm, rec, aecOut, fed, recStart, start, aecDelayMs.coerceIn(0, 1000), pcm.size * 1000 / rate)
+                        .forEach { (k, v) -> put(k, v) }
+                }
             }
         }
+
+    /**
+     * Echo test: [rec] is the raw microphone, [aecOut] the same after the test's canceller (it
+     * starts when the sound starts, so it lines up with [rec]'s first frames), [fed] when each
+     * reference frame of [pcm] was handed over. ERLE is measured on the second half of the sound,
+     * once the canceller has converged.
+     */
+    private fun analyseEcho(
+        pcm: ShortArray, rec: ShortArray, aecOut: ShortArray, fed: LongArray,
+        recStart: Long, start: Long, delayMs: Int, soundMs: Int,
+    ): JsonObject {
+        fun rmsDb(x: ShortArray, from: Int, to: Int): Float? {
+            val a = from.coerceIn(0, x.size); val b = to.coerceIn(a, x.size)
+            if (b - a < MIC_RATE / 10) return null
+            var s = 0.0
+            for (i in a until b) s += (x[i] / 32768.0) * (x[i] / 32768.0)
+            return dbfs(sqrt(s / (b - a)))
+        }
+        val startOffset = ((start - recStart) * MIC_RATE / 1_000_000_000L).toInt().coerceAtLeast(0)
+        val from = startOffset + soundMs * MIC_RATE / 2000
+        val to = startOffset + soundMs * MIC_RATE / 1000
+        val rawDb = rmsDb(rec, from, to)
+        val aecDb = rmsDb(aecOut, from, to)
+
+        // Where each reference frame sat on the microphone's clock: correlating that with the
+        // microphone gives the delay from the reference being handed over to the echo arriving.
+        val frame = WebRtcMicProcessor.FRAME_SAMPLES
+        val timeline = DoubleArray(rec.size)
+        for (i in fed.indices) {
+            val at = ((fed[i] - recStart) * MIC_RATE / 1_000_000_000L).toInt()
+            for (j in 0 until frame) {
+                val idx = at + j
+                if (idx in timeline.indices) timeline[idx] = pcm[i * frame + j] / 32768.0
+            }
+        }
+        val micD = DoubleArray(rec.size) { rec[it] / 32768.0 }
+        val lag = Measure.bestLag(timeline, micD, MIC_RATE * MAX_LATENCY_MS / 1000)
+        return buildJsonObject {
+            rawDb?.let { put("mic_rms_dbfs_aec_window", r1(it)) }
+            aecDb?.let { put("aec_mic_rms_dbfs", r1(it)) }
+            if (rawDb != null && aecDb != null) put("erle_db", r1(rawDb - aecDb))
+            if (lag != null) {
+                val totalMs = lag.first * 1000 / MIC_RATE
+                put("ref_correlation", r1(lag.second))
+                if (lag.second >= Measure.MIN_PEAK_RATIO) {
+                    // What is left after the delay already applied (negative = reference too late).
+                    put("ref_delay_ms", totalMs - delayMs)
+                    put("aec_delay_hint_ms", (((totalMs - AEC_LEAD_MS) / 10) * 10).coerceIn(0, 1000))
+                } else {
+                    put("ref_delay_ms", kotlinx.serialization.json.JsonNull)
+                    put("aec_delay_hint_ms", kotlinx.serialization.json.JsonNull)
+                }
+            }
+        }
+    }
 
     private data class Quad(val base: ShortArray, val rec: ShortArray, val recStart: Long, val start: Long)
 
@@ -220,6 +358,7 @@ object TestTone {
 
         var latencyMs: Int? = null
         var quality: Float? = null
+        var sweepResult: Measure.SweepResult? = null
         if (kind == "chirp") {
             val ref = chirp(MIC_RATE)
             val maxLag = min(rec.size - ref.size, startOffset.coerceAtLeast(0) + MIC_RATE * MAX_LATENCY_MS / 1000)
@@ -242,6 +381,12 @@ object TestTone {
                     if (quality >= 4f) latencyMs = (bestLag - startOffset) * 1000 / MIC_RATE
                 }
             }
+        } else if (kind == "sweep") {
+            val recD = DoubleArray(rec.size) { rec[it] / 32768.0 }
+            val r = Measure.analyseSweep(recD, inverseSweep16k, MIC_RATE, startOffset, MIC_RATE * MAX_LATENCY_MS / 1000)
+            sweepResult = r
+            quality = r.correlation
+            latencyMs = r.latencySamples?.let { it * 1000 / MIC_RATE }
         } else if (kind == "click") {
             val threshold = baseBlockPeak * Math.pow(10.0, DETECT_DB / 20.0)
             val peaks = blockPeaks(rec)
@@ -253,8 +398,16 @@ object TestTone {
             put("stream", stream)
             put("level", level)
             put("out_dbfs", r1(outDb))
-            if (kind == "click" || kind == "chirp") put("latency_ms", latencyMs)
+            if (kind == "click" || kind == "chirp" || kind == "sweep") put("latency_ms", latencyMs)
             quality?.let { put("correlation", r1(it)) }
+            sweepResult?.let { r ->
+                r.irSnrDb?.let { put("ir_snr_db", it) }
+                r.bandsDb?.let { bands -> putJsonObject("bands_db") { bands.forEach { (f, v) -> put(f.toString(), v) } } }
+            }
+            // K-weighted loudness of what the microphone heard from the start of the sound on.
+            val heard = Measure.Loudness(MIC_RATE).apply { add(rec.copyOfRange(startOffset.coerceIn(0, rec.size), rec.size)) }
+            heard.loudness?.let { put("mic_loudness_db", r1(it)) }
+            put("loudness_s", r1(heard.seconds))
             put("mic_rms_dbfs", r1(dbfs(rms(rec))))
             if (peak > 0) put("mic_peak_dbfs", r1(dbfs(peak / 32768.0)))
             put("mic_rms_dbfs_before", r1(dbfs(rms(base))))
