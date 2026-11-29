@@ -61,4 +61,5 @@ val CASA_FEATURES = listOf(
     "mic_source", "mic_auto_switch", "output_auto_switch", "conversation_ducking", "indicator_prompt", "chat_drawer", "ambient_noise",
     "bt_keep_alive", "install_update", "remove_accounts", "player_url", "bt_battery", "no_barge_in", "install_update_report", "finished_speaking_detection", "output_level", "measure_mode", "play_test", "duck_ramp",
     "play_test_sweep", "play_test_aec", "play_test_id", "aec_delay_ms", "voice_eq", "mic_loudness",
+    "output_key", "output_status", "play_test_step", "play_test_player_gain",
 )

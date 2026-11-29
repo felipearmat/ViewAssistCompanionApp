@@ -286,6 +286,7 @@ class SendspinAudioOutput {
 
     fun setGain(value: Float) {
         gain = value.coerceIn(0f, 1f)
+        lastGain = gain
         runCatching { track?.setVolume(gain) }
     }
 
@@ -352,6 +353,9 @@ class SendspinAudioOutput {
     }
 
     companion object {
+        /** The digital gain last set for the music (the player's volume): calibration tests use it. */
+        @Volatile var lastGain = 1f
+            private set
         private const val BUFFER_FLOOR_MS = 250
         // Readings the playback line is fitted over, how many it needs, and the jump that resets it.
         // Long enough for a line even where the timestamp moves only every couple of seconds.
