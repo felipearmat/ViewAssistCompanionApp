@@ -72,6 +72,16 @@ class MeasureTest {
     }
 
     @Test
+    fun digitalLayerVolumeFollowsTheStep() {
+        assertEquals(1f, LayerVolume.gainFor(15, 15, 3f), 1e-4f)
+        assertEquals(0f, LayerVolume.gainFor(0, 15, 3f), 1e-6f)
+        // 5 steps below the top at 3 dB each = -15 dB.
+        assertEquals(0.1778f, LayerVolume.gainFor(10, 15, 3f), 1e-3f)
+        // A step above the top counts as the top.
+        assertEquals(1f, LayerVolume.gainFor(20, 15, 3f), 1e-4f)
+    }
+
+    @Test
     fun voiceEqIsLimitedAndNormalised() {
         assertEquals("125:-12,250:0,500:0,1000:0,2000:6,4000:1.5", VoiceEq.normalise("125:-20, 2000:+9, 4000:1.5, 300:4"))
         assertEquals("", VoiceEq.normalise(""))

@@ -141,6 +141,7 @@ class SoundEffectsPlayer(val context: Context, val config: APPConfig) : EventLis
                     // speaker). Resolve it again now so the selected output is always honoured.
                     player.setPreferredAudioDevice(AudioOutputRouter.resolvePreferredDevice(context, config))
                     player.seekTo(0)
+                    player.volume = com.msp1974.vacompanion.audio.LayerVolume.voice(context)
                     player.play()
                 } else {
                     // Fallback for non-prepared sounds
@@ -162,6 +163,7 @@ class SoundEffectsPlayer(val context: Context, val config: APPConfig) : EventLis
                         }
                     })
                     adhocPlayer.prepare()
+                    adhocPlayer.volume = com.msp1974.vacompanion.audio.LayerVolume.voice(context)
                     adhocPlayer.play()
                 }
             } catch (ex: Exception) {

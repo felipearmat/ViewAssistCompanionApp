@@ -101,7 +101,8 @@ class AlarmService : Service(), EventListener {
             player.setMediaItem(MediaItem.fromUri(mediaUri))
             player.repeatMode = Player.REPEAT_MODE_ONE
             player.prepare()
-            player.volume = 1f
+            // 1, unless this output plays the alarm layer by digital gain (audio.LayerVolume).
+            player.volume = com.msp1974.vacompanion.audio.LayerVolume.alarm(this)
             requestAudioFocus()
             player.play()
         } catch (e: Exception) {
@@ -120,7 +121,7 @@ class AlarmService : Service(), EventListener {
                     player.play()
                 }
             }
-            player.volume = 1.0f
+            player.volume = com.msp1974.vacompanion.audio.LayerVolume.alarm(this)
         }
     }
 
@@ -163,7 +164,7 @@ class AlarmService : Service(), EventListener {
                     }
 
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                        mediaPlayer?.volume = 0.2f
+                        mediaPlayer?.volume = 0.2f * com.msp1974.vacompanion.audio.LayerVolume.alarm(this@AlarmService)
                     }
                 }
             }
