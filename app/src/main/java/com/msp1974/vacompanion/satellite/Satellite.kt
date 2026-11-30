@@ -1915,15 +1915,25 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             "aecDelayMs" -> {
                 currentOutputKey?.let { config.setOutputAecDelay(it, config.aecDelayMs) }
                 WebRtcMicProcessor.renderDelayMs = config.aecDelayMs
+                Timber.i("Echo reference delay set to ${config.aecDelayMs} ms (output $currentOutputKey)")
+                sendOutputStatus()
             }
-            "voiceEq" -> currentOutputKey?.let { config.setOutputVoiceEq(it, config.voiceEq) }
+            "voiceEq" -> {
+                currentOutputKey?.let { config.setOutputVoiceEq(it, config.voiceEq) }
+                Timber.i("Voice EQ set to '${config.voiceEq}' (output $currentOutputKey)")
+                sendOutputStatus()
+            }
             "layerVolumeMode" -> {
                 currentOutputKey?.let { config.setOutputLayerMode(it, config.layerVolumeMode) }
                 com.msp1974.vacompanion.audio.LayerVolume.voiceDigital = config.layerVolumeMode == "digital"
+                Timber.i("Voice layer volume mode set to ${config.layerVolumeMode} (output $currentOutputKey)")
+                sendOutputStatus()
             }
             "alarmVolumeMode" -> {
                 currentOutputKey?.let { config.setOutputAlarmMode(it, config.alarmVolumeMode) }
                 com.msp1974.vacompanion.audio.LayerVolume.alarmDigital = config.alarmVolumeMode == "digital"
+                Timber.i("Alarm volume mode set to ${config.alarmVolumeMode} (output $currentOutputKey)")
+                sendOutputStatus()
             }
             // Playing started or stopped: tell HA at once, not only at the next capabilities.
             "playerNowPlaying" -> if (config.playerPlaying != lastPlayerPlayingSent) sendPlayerStatus()
