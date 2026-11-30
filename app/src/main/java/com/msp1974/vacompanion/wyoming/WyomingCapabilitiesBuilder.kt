@@ -30,10 +30,12 @@ class WyomingCapabilitiesBuilder @Inject constructor(private val deviceManager: 
                     })
                 }
             }
-            // casa extension (docs/PROTOCOL.md in felipearmat/vaca-linux): version and features,
-            // so the integration creates only what the device supports.
+            // casa extension (docs/casa-extensions.md): version and features, so the integration
+            // creates only what the device supports.
             put("has_screen", true)
             put("casa_protocol", CASA_PROTOCOL)
+            // Whether the voice satellite itself runs (the app can be connected with it stopped).
+            put("satellite_running", deviceManager.status.value.wyoming.satelliteRunning)
             putJsonArray("casa_features") { CASA_FEATURES.forEach { add(JsonPrimitive(it)) } }
             // A dedicated satellite whose app is device owner: HA can update it silently
             // (install_update) and release it (release_device_owner).
@@ -63,4 +65,5 @@ val CASA_FEATURES = listOf(
     "play_test_sweep", "play_test_aec", "play_test_id", "aec_delay_ms", "voice_eq", "mic_loudness",
     "output_key", "output_status", "play_test_step", "play_test_player_gain",
     "layer_volume_mode", "aec_delay_measure_v2", "test_snr", "alarm_volume_mode",
+    "app_crash", "satellite_running",
 )

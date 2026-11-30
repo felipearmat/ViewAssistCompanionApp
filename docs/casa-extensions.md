@@ -88,6 +88,14 @@ right after HA sets one of these settings.
 - Status `ambient_noise` every ~10 s of idle.
 - `duck_attack_ms` / `duck_release_ms` (0-2000): ramps of the music ducking.
 
+## Health
+
+- `capabilities` → `satellite_running`: whether the voice satellite itself runs (the app can be
+  connected to HA with it stopped).
+- Status `app_crash` (feature `app_crash`): sent once, ~5 s after the satellite starts again, when the
+  app crashed and restarted itself: `at_ms`, `thread`, `exception`, `message`, `root_cause`, `stack`
+  (first 8 frames), `app_build`, `crashes_total`. Without it a crash only shows in logcat.
+
 ## Other extensions (by feature name)
 
 `thinking_sound`, `thinking_intro_sound`, `thinking_delay`, `voice_gain`, `wake_word_clips`,
