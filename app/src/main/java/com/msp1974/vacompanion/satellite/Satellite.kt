@@ -1323,8 +1323,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     @Volatile private var volumeReportPaused = false
     @Volatile private var testRunning = false
 
-    /** status "output": the output in use ("type:name", as the app keeps settings by) and its calibration. */
-    private fun sendOutputStatus() {
+    /**
+     * status "output": the output in use ("type:name", as the app keeps settings by) and its
+     * calibration. Sent on each output change and with every capabilities HA asks for (~30 s,
+     * from WyomingTCPServer), so HA has it again after it restarts.
+     */
+    fun sendOutputStatus() {
         val key = currentOutputKey ?: outputKey() ?: return
         runCatching {
             sendStatus(buildJsonObject {
