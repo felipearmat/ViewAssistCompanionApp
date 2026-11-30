@@ -333,6 +333,13 @@ abstract class WyomingTCPServer(private val context: Context, val deviceManager:
 
     fun sendCapabilities(clientId: String) {
         respondToGenericMessage(clientId, "capabilities", capabilitiesBuilder.buildInfo())
+        // The output in use and its calibration go with every capabilities (HA asks every ~30 s and
+        // after it reconnects), not only when the output changes.
+        satellite?.let { sat ->
+            if (sat.state == SatelliteState.RUNNING && sat.clientId == clientId) {
+                runCatching { sat.sendOutputStatus() }.onFailure { Timber.w(it, "Unable to send output status") }
+            }
+        }
     }
 
     /**
