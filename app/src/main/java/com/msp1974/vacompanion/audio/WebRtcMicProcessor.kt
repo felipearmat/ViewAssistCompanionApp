@@ -42,6 +42,9 @@ class WebRtcMicProcessor(
     /** This instance's own reference delay in ms (the echo test's), instead of [renderDelayMs]. */
     @Volatile var delayOverrideMs: Int? = null
 
+    /** Called with each reference frame as it goes into the canceller (after the delay). */
+    @Volatile var renderTap: ((ShortArray) -> Unit)? = null
+
     /** A 10 ms far-end frame, held back by the current [renderDelayMs]. */
     @Synchronized
     fun render(frame: ShortArray) {
@@ -52,8 +55,10 @@ class WebRtcMicProcessor(
         val hold = ((delayOverrideMs ?: renderDelayMs) / 10).coerceIn(0, MAX_DELAY_MS / 10)
         delayed.addLast(frame.copyOf())
         while (delayed.size > hold) {
-            val result = processRender.invoke(delayed.removeFirst(), 0)
+            val f = delayed.removeFirst()
+            val result = processRender.invoke(f, 0)
             if (result != 0) Timber.w("WebRTC render frame processing returned $result")
+            renderTap?.invoke(f)
         }
     }
 
@@ -140,6 +145,26 @@ class WebRtcMicProcessor(
          * caller with [render] instead of [EchoReference]: for the calibration's echo test, which
          * measures how much of a test sound it takes out, without touching the microphone in use.
          */
+        /**
+         * An echo canceller alone fed by [EchoReference] like the microphone's (with its reference
+         * delay), for the "aec" request audio variant; [onRender] sees each reference frame used.
+         */
+        fun createEchoOnly(onRender: (ShortArray) -> Unit): WebRtcMicProcessor? = try {
+            val config = WebRtcApm.Config().apply {
+                aecEnabled = true
+                nsEnabled = false
+                agcEnabled = false
+                hpfEnabled = false
+                transientSuppressionEnabled = false
+                vadEnabled = false
+            }
+            val apm = WebRtcApm(config)
+            WebRtcMicProcessor(apm::processCaptureStream, apm::close, apm::processRenderStream).also { it.renderTap = onRender }
+        } catch (t: Throwable) {
+            Timber.e(t, "WebRTC echo-only canceller is not available on this device")
+            null
+        }
+
         fun createEchoTest(): WebRtcMicProcessor? = try {
             val config = WebRtcApm.Config().apply {
                 aecEnabled = true

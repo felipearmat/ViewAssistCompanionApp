@@ -520,6 +520,22 @@ class APPConfig @Inject constructor(val context: Context) {
             if (old != v) eventBroadcaster.notifyEvent(Event("alarmVolumeMode", old, v))
         }
 
+    // Each request kept raw, echo-cancelled only and as sent, for HA to compare (audio.RequestAudio).
+    var requestAudioVariants: Boolean
+        get() = this.sharedPrefs.getBoolean("request_audio_variants", false)
+        set(value) {
+            this.sharedPrefs.edit { putBoolean("request_audio_variants", value) }
+            com.msp1974.vacompanion.audio.RequestAudio.enabled = value
+        }
+
+    // With them, the echo canceller's reference (what this device played).
+    var requestAudioReference: Boolean
+        get() = this.sharedPrefs.getBoolean("request_audio_reference", false)
+        set(value) {
+            this.sharedPrefs.edit { putBoolean("request_audio_reference", value) }
+            com.msp1974.vacompanion.audio.RequestAudio.withReference = value
+        }
+
     // dB per volume step below the top in "digital" mode (0.5-10, default 3).
     var layerDbPerStep: Float
         get() = this.sharedPrefs.getFloat("layer_db_per_step", 3f).coerceIn(0.5f, 10f)
@@ -979,6 +995,8 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["voice_eq"]?.jsonPrimitive?.contentOrNull?.let { voiceEq = it }
         settings["layer_volume_mode"]?.jsonPrimitive?.contentOrNull?.let { layerVolumeMode = it }
         settings["alarm_volume_mode"]?.jsonPrimitive?.contentOrNull?.let { alarmVolumeMode = it }
+        settings["request_audio_variants"]?.jsonPrimitive?.booleanOrNull?.let { requestAudioVariants = it }
+        settings["request_audio_reference"]?.jsonPrimitive?.booleanOrNull?.let { requestAudioReference = it }
         settings["layer_db_per_step"]?.jsonPrimitive?.floatOrNull?.let { layerDbPerStep = it }
         settings["local_end_of_speech"]?.jsonPrimitive?.booleanOrNull?.let { localEndOfSpeech = it }
         settings["finished_speaking_detection"]?.jsonPrimitive?.contentOrNull?.let { finishedSpeakingDetection = it }

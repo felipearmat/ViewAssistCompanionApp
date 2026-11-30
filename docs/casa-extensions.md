@@ -88,6 +88,26 @@ right after HA sets one of these settings.
 - Status `ambient_noise` every ~10 s of idle.
 - `duck_attack_ms` / `duck_release_ms` (0-2000): ramps of the music ducking.
 
+## Request audio variants (transcription study)
+
+Settings `request_audio_variants` (off by default) and `request_audio_reference` (off). With them on,
+each request is kept from the wake word (or the start of a continued conversation) to the end of
+speech, from the very same microphone frames, and sent once the pipeline has finished, as custom event
+`request_audio` with a 16 kHz mono 16-bit WAV payload, one per variant:
+
+- `raw` — the microphone as read;
+- `aec` — only an echo canceller (a second WebRTC instance, no noise suppression, gain control or
+  high-pass), with the music this device plays (Sendspin) as reference; equal to `raw` while nothing
+  plays (`aec_active` false);
+- `processed` — exactly what went to HA's speech-to-text;
+- `reference` (with `request_audio_reference`) — the reference given to the canceller, lined up with
+  the microphone frames by arrival, silence where nothing played.
+
+Metadata: `event_id` (the pipeline's, as in `wake_word_clip`), `variant`, `sample_rate`, `duration_s`,
+`start_epoch_ms` / `end_epoch_ms` (phone clock), `trimmed_s` (requests over 20 s keep their end),
+`aec_active`, `app_build`, `output_key`, `echo_cancellation`, `mic_source`. The assistant's own voice
+is not in the echo reference of any variant. Lost arbitrations and TTS-only pipelines send nothing.
+
 ## Health
 
 - `capabilities` → `satellite_running`: whether the voice satellite itself runs (the app can be
