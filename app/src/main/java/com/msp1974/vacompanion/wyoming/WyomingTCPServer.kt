@@ -335,8 +335,10 @@ abstract class WyomingTCPServer(private val context: Context, val deviceManager:
         respondToGenericMessage(clientId, "capabilities", capabilitiesBuilder.buildInfo())
         // The output in use and its calibration go with every capabilities (HA asks every ~30 s and
         // after it reconnects), not only when the output changes.
+        // HA may ask on a connection of its own (not the satellite's), so the status goes on the
+        // satellite's connection whoever asked.
         satellite?.let { sat ->
-            if (sat.state == SatelliteState.RUNNING && sat.clientId == clientId) {
+            if (sat.state == SatelliteState.RUNNING) {
                 runCatching { sat.sendOutputStatus() }.onFailure { Timber.w(it, "Unable to send output status") }
             }
         }
