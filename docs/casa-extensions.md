@@ -1,0 +1,107 @@
+# Fork extensions ("casa" protocol)
+
+What this fork adds on top of the upstream VACA protocol, for the Home Assistant side that drives it.
+All of it travels over the existing Wyoming connection as VACA custom events:
+
+- **HA → app**: `custom-event` with `event_type: "action"` (`{"action": <name>, "payload": {...}}`) or
+  `event_type: "settings"` (`{"settings": {<key>: <value>}}`).
+- **App → HA**: `custom-event` with `event_type: "status"` and `data: {<kind>: {...}}`, or
+  `event_type: "settings"` when a setting changed on the device.
+
+The app advertises what it supports in `capabilities` → `casa_protocol` (currently 1) and
+`casa_features` (`wyoming/WyomingCapabilitiesBuilder.kt`, `CASA_FEATURES`). HA should check a feature
+before using it, so an older build is never sent something it doesn't understand.
+
+## Calibration and measurement
+
+### Measure mode — action `measure_mode` `{"seconds": 1-120}` (0 ends it)
+
+The microphone is captured as raw as the device allows: `UNPROCESSED` where supported, otherwise
+`VOICE_RECOGNITION` (Android requires it without gain control or noise reduction; `MIC` is avoided because
+some devices' own gain control turns the microphone down after loud sounds). The platform's gain control,
+noise suppressor and echo canceller are switched off on the session; WebRTC, the noise gate, `mic_gain`
+and ducking are bypassed. It always ends by itself: at the end of the time, on 0, when HA disconnects or
+when the satellite stops. Status `measure_mode {active, mic_source, reason}`.
+
+While it is on, `output_level` goes every 250 ms: `playing`, `mic_dbfs`, `mic_peak_dbfs`, `mic_clip_pct`,
+`mic_loudness_db` + `loudness_s` (K-weighted loudness of the raw microphone over that report),
+`mic_loudness_int_db` + `loudness_int_s` (since what plays last changed), `stream_volume`, `stream_max`,
+`output`, `output_key`.
+
+### Test sounds — action `play_test`
+
+Payload: `kind` (`click` | `chirp` | `noise` | `pink` | `sweep`), `stream` (`tts` | `music` | `alarm` |
+`notification`), `level` (0-1), `seconds`, and optionally:
+
+- `id` — returned in the result, so concurrent requests can be told apart;
+- `step` — the layer's Android volume step for this test only; always restored afterwards (error,
+  cancellation, measure mode ending), and the temporary change is not reported to HA;
+- `apply_player_gain` (music) — the test also gets the player's current digital volume (Sendspin);
+- `aec: true` (music; `noise`, `pink` or `sweep`) — the echo test below;
+- `aec_delay_ms` — the reference delay the echo test uses (default: the output's), not saved.
+
+`sweep` and `aec` need measure mode. A refused test is answered too, with `error`
+(`measure_mode_off`, `aec_needs_music`, `aec_needs_noise_pink_or_sweep`, `echo_test_unavailable`,
+`test in progress`, `conversation in progress`, `already playing ...`).
+
+Result — status `test_result`: `id`, `kind`, `stream`, `level`, `out_dbfs`, `mic_rms_dbfs`,
+`mic_peak_dbfs`, `mic_rms_dbfs_before` (the noise before the sound), `snr_db`, `mic_rms_net_dbfs`
+(noise taken out in power), `mic_clip_pct`, `mic_loudness_db`, `loudness_s`, `mic_source`, `output`,
+`output_type`, `output_key`, `stream_volume` (the step used), `stream_max`; plus:
+
+- `click` / `chirp` / `sweep`: `latency_ms` (`chirp`/`sweep`: by correlation, with `correlation`);
+- `sweep` (2 s exponential sweep, 60 Hz - 7 kHz): `ir_snr_db` and `bands_db` — the response of the
+  125-4000 Hz octaves relative to the mean of 500-2000 Hz, from the impulse response;
+- `aec`: `erle_db` (raw minus cancelled, second half of the sound), `aec_mic_rms_dbfs`, `presented_ms`
+  (when Android presented the sound), `acoustic_ms` (when the microphone heard it), `ref_correlation`,
+  `ref_delay_ms` (what is left after the delay in use; negative = reference too late) and
+  `aec_delay_hint_ms`;
+- `player_gain` with `apply_player_gain`; `layer_gain` when the layer is in digital mode.
+
+Peaks under 10× the mean of the search window (`Measure.MIN_PEAK_RATIO`) count as not heard.
+
+### Per-output calibration settings
+
+Remembered per output (`"<type>:<product name>"`, the `output_key`): when the output changes, the app
+applies what was saved for it — or the neutral value — and sends the settings back.
+
+| Setting | Values | Effect |
+|---|---|---|
+| `echo_cancellation` | bool | WebRTC echo canceller (Sendspin music as reference) |
+| `aec_delay_ms` | 0-1000 (0 = the canceller finds it) | holds the echo reference back |
+| `voice_eq` | `"125:-3,250:0,500:0,1000:0,2000:2,4000:1"`, -12..+6 dB, `""` = none | the assistant's voice, by `DynamicsProcessing` (Android 9+) |
+| `layer_volume_mode` | `step` \| `digital` | voice layer (TTS, thinking, feedback sounds) |
+| `alarm_volume_mode` | `step` \| `digital` | alarm layer |
+
+`layer_db_per_step` (0.5-10, default 3) is global. In `digital` mode the app applies the layer's own
+Android step as a gain on what it plays (`-(max - step) × layer_db_per_step` dB, step 0 = silent), for
+outputs where the step doesn't reach the speaker (e.g. a Bluetooth speaker in absolute volume).
+
+Status `output` `{output_key, output, output_type, aec_delay_ms, voice_eq, layer_volume_mode,
+alarm_volume_mode, layer_db_per_step}` goes with every `capabilities` answer, on each output change and
+right after HA sets one of these settings.
+
+### Other measurement
+
+- `output_level` with the setting `volume_diagnostics` (off by default): every second while something
+  plays, plus a summary at the end of each spoken reply.
+- Status `ambient_noise` every ~10 s of idle.
+- `duck_attack_ms` / `duck_release_ms` (0-2000): ramps of the music ducking.
+
+## Other extensions (by feature name)
+
+`thinking_sound`, `thinking_intro_sound`, `thinking_delay`, `voice_gain`, `wake_word_clips`,
+`wake_word_threshold_music`, `local_end_of_speech`, `finished_speaking_detection`, `assist_indicator`,
+`indicator_prompt`, `wake_word_detection`, `wake_word_near_miss`, `ambient_capture`
+(`capture_ambient` / `capture_stop`), `level_offset_db`, `mic_source`, `mic_auto_switch`,
+`output_auto_switch`, `conversation_ducking`, `chat_drawer`, `bt_keep_alive`, `bt_battery`,
+`player_url`, `no_barge_in`, `install_update` + `install_update_report` (silent update on a device-owner
+phone, checked by sha256), `remove_accounts`. The code of each is found by its key in
+`satellite/Satellite.kt` and `settings/Settings.kt`.
+
+## Code
+
+`audio/Measure.kt` (FFT, sweep, K-weighting, correlation — unit tested), `audio/TestTone.kt`,
+`audio/MeasureMode.kt` (+ `RawMic`), `audio/LayerVolume.kt`, `audio/VoiceEq.kt`,
+`audio/WebRtcMicProcessor.kt` (reference delay, echo test), `satellite/Satellite.kt`
+(`handlePlayTest`, `startMeasureMode`, `applyOutputAec`, `sendOutputStatus`).
