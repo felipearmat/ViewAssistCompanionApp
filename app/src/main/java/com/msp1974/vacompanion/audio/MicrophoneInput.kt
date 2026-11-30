@@ -66,6 +66,8 @@ class MicrophoneInput (
     private var closed = false
 
     private var aec: AcousticEchoCanceler? = null
+    // Platform effects switched off on the microphone in measure mode (released on reopen).
+    private val measureEffects = mutableListOf<android.media.audiofx.AudioEffect>()
 
     // Null if WebRTC could not be started on this device.
     private val webRtc: WebRtcMicProcessor? = WebRtcMicProcessor.create(config.echoCancellationEnabled)
@@ -199,11 +201,21 @@ class MicrophoneInput (
         // The previous AudioRecord's echo canceller, when the microphone is reopened.
         aec?.let { runCatching { it.release() } }
         aec = null
+        measureEffects.forEach { runCatching { it.release() } }
+        measureEffects.clear()
         if (MeasureMode.active) {
             agcSource = AudioEffectSource.UNAVAILABLE
             nsSource = AudioEffectSource.UNAVAILABLE
             aecSource = AudioEffectSource.UNAVAILABLE
-            Timber.i("Measure mode: raw microphone, no audio effects")
+            // Some platforms attach their own gain control, noise suppression or echo canceller
+            // to a capture source by default: switch each one off explicitly on this session.
+            runCatching { if (android.media.audiofx.AutomaticGainControl.isAvailable())
+                android.media.audiofx.AutomaticGainControl.create(sessionId)?.let { it.enabled = false; measureEffects.add(it) } }
+            runCatching { if (android.media.audiofx.NoiseSuppressor.isAvailable())
+                android.media.audiofx.NoiseSuppressor.create(sessionId)?.let { it.enabled = false; measureEffects.add(it) } }
+            runCatching { if (AcousticEchoCanceler.isAvailable())
+                AcousticEchoCanceler.create(sessionId)?.let { it.enabled = false; measureEffects.add(it) } }
+            Timber.i("Measure mode: raw microphone (${MeasureMode.sourceName(context)}), platform effects off (${measureEffects.size})")
             return
         }
 
@@ -245,6 +257,10 @@ class MicrophoneInput (
             .onFailure { Timber.w(it, "Error stopping microphone controller") }
         runCatching { webRtc?.close() }
             .onFailure { Timber.w(it, "Error releasing WebRTC audio processing") }
+        aec?.let { runCatching { it.release() } }
+        aec = null
+        measureEffects.forEach { runCatching { it.release() } }
+        measureEffects.clear()
 
         synchronized(audioRecordLock) {
             audioRecord?.let {

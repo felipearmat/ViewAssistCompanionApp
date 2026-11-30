@@ -29,11 +29,16 @@ object MeasureMode {
         listeners.forEach { runCatching { it() } }
     }
 
-    /** The capture source for measure mode on this device. */
+    /**
+     * The capture source for measure mode on this device: UNPROCESSED where supported, else
+     * VOICE_RECOGNITION, which Android's compatibility rules require to have no gain control or
+     * noise reduction. MIC is not used: on a Galaxy A20 its own gain control turned the microphone
+     * down ~17 dB after the loud test sounds and kept it there while measuring (29/11).
+     */
     fun audioSource(context: Context): Int =
-        if (unprocessedSupported(context)) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.MIC
+        if (unprocessedSupported(context)) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION
 
-    fun sourceName(context: Context): String = if (unprocessedSupported(context)) "unprocessed" else "mic"
+    fun sourceName(context: Context): String = if (unprocessedSupported(context)) "unprocessed" else "voice_recognition"
 
     private fun unprocessedSupported(context: Context): Boolean {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
