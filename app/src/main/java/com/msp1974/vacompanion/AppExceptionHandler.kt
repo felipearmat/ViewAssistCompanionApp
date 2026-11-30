@@ -27,6 +27,8 @@ class AppExceptionHandler(val context: Context) : Thread.UncaughtExceptionHandle
     override fun uncaughtException(thread: Thread, ex: Throwable) {
         Timber.e("AppExceptionHandler: $ex")
         ex.printStackTrace()
+        // Kept across the restart, so HA hears about it (status app_crash) when the satellite runs again.
+        com.msp1974.vacompanion.utils.CrashRecord.save(context, thread, ex)
 
         restartApp()
     }

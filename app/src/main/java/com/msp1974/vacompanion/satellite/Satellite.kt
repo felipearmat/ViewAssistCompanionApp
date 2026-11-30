@@ -1789,6 +1789,14 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     private val btKeepAlive by lazy { BluetoothKeepAlive(context, config, scope) }
 
     suspend fun startSensorMonitor() {
+        // A crash before this start (the app restarted itself): tell HA once (status app_crash).
+        scope.launch {
+            delay(APP_CRASH_REPORT_DELAY_MS)
+            com.msp1974.vacompanion.utils.CrashRecord.take(context)?.let { crash ->
+                Timber.w("Reporting the last crash to HA: $crash")
+                runCatching { sendStatus(buildJsonObject { put("app_crash", crash) }) }
+            }
+        }
         startAmbientNoise()
         startOutputLevel()
         applyOutputAec()
@@ -1995,6 +2003,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         const val MEASURE_MODE_MAX_SECONDS = 120
         const val MEASURE_REPORT_MS = 250L
         const val VOLUME_REPORT_SETTLE_MS = 600L
+        const val APP_CRASH_REPORT_DELAY_MS = 5000L
         // Pause before listening again after HA audio closed a conversation, so that HA, if it is
         // itself asking to listen, goes first.
         const val REOPEN_GRACE_MS = 700L
