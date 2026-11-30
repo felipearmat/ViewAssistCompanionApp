@@ -684,6 +684,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             if (config.wakeWordClipsEnabled && detection.wakeWordId != "manual_wake") {
                 wakeClips.onDetected(detection.timestamp, detectionJson(detection, level))
             }
+            com.msp1974.vacompanion.audio.RequestAudio.start(detection.timestamp, requestAudioInfo())
             buffer = DetectionBuffer(microphone.audio, scope).also { detectionBuffer = it }
             playWakeWordDetectionSound()
 
@@ -696,6 +697,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 Timber.i("Another device is nearer to the speaker, not starting audio pipeline")
                 sendWakeWordDetectionStatus(detection, level, answered = false)
                 wakeClips.finish(detection.timestamp, "other_device")
+                finishRequestAudio(detection.timestamp, send = false)
                 config.eventBroadcaster.notifyEvent(Event(EVENT_LOCAL_WAKE_WORD_DISMISSED, "", ""))
                 indicate(AssistIndicator.State.IDLE)
                 return
@@ -917,6 +919,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             audioPipeline?.stop()
             audioPipeline = null
         }
+        // From the wake word already when there was one; a continued conversation starts here.
+        if (startStage != PipelineStartMode.START_STREAM_TTS) {
+            com.msp1974.vacompanion.audio.RequestAudio.start(eventId, requestAudioInfo())
+        }
         audioPipeline = object: SatelliteAudioPipeline(context, scope, config, eventId, mediaManager, buffer?.frames ?: microphone.audio) {
             override fun sendMessage(packet: WyomingPacket) {
                 sendSatelliteMessage(clientId, packet.type, packet.data, packet.payload)
@@ -928,7 +934,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 updateThinkingSound(state)
                 indicate(AssistIndicator.forStage(state))
                 // Past listening the kept audio is of no use any more.
-                if (state.ordinal > PipelineStage.VOICE_STARTED.ordinal) cancelDetectionBuffer()
+                if (state.ordinal > PipelineStage.VOICE_STARTED.ordinal) {
+                    cancelDetectionBuffer()
+                    com.msp1974.vacompanion.audio.RequestAudio.endSpeech(pipelineId)
+                }
                 // Refresh the diagnostics mode (detect/stream). Without a wake word engine there
                 // are no level updates to piggyback on, and the level drops to zero once the
                 // pipeline stops listening.
@@ -966,6 +975,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 cancelDetectionBuffer()
                 mediaManager.thinkingPlayer.stop()
                 wakeClips.finish(pipelineId, wakeClips.outcomeFor(reason, pipelineId))
+                finishRequestAudio(pipelineId, send = true)
                 indicate(
                     if (reason == PipelineEndReason.ERRORED) AssistIndicator.State.ERROR else AssistIndicator.State.IDLE
                 )
@@ -1788,7 +1798,27 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     private val btKeepAlive by lazy { BluetoothKeepAlive(context, config, scope) }
 
+    // Request audio variants (audio.RequestAudio): what each request carries, and where it goes.
+    private fun requestAudioInfo() = buildJsonObject {
+        currentOutputKey?.let { put("output_key", it) }
+        put("echo_cancellation", config.echoCancellationEnabled)
+        put("mic_source", config.micSource)
+    }
+
+    private fun setUpRequestAudio() {
+        com.msp1974.vacompanion.audio.RequestAudio.withReference = config.requestAudioReference
+        com.msp1974.vacompanion.audio.RequestAudio.enabled = config.requestAudioVariants
+        com.msp1974.vacompanion.audio.RequestAudio.deliver = { meta, wav ->
+            sendCustomEvent(REQUEST_AUDIO_EVENT_TYPE, meta, wav)
+        }
+    }
+
+    private fun finishRequestAudio(eventId: Long, send: Boolean) {
+        scope.launch(Dispatchers.IO) { com.msp1974.vacompanion.audio.RequestAudio.finish(eventId, send) }
+    }
+
     suspend fun startSensorMonitor() {
+        setUpRequestAudio()
         // A crash before this start (the app restarted itself): tell HA once (status app_crash).
         scope.launch {
             delay(APP_CRASH_REPORT_DELAY_MS)
@@ -1991,6 +2021,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     companion object {
         const val WAKE_WORD_CLIP_EVENT_TYPE = "wake_word_clip"
+        const val REQUEST_AUDIO_EVENT_TYPE = "request_audio"
         // How late a Bluetooth speaker plays (A2DP buffering): wait this long after the reply
         // ends before listening again in a continued conversation.
         const val BLUETOOTH_TAIL_MS = 400L
