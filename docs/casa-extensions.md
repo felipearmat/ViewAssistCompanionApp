@@ -116,6 +116,17 @@ is not in the echo reference of any variant. Lost arbitrations and TTS-only pipe
   app crashed and restarted itself: `at_ms`, `thread`, `exception`, `message`, `root_cause`, `stack`
   (first 8 frames), `app_build`, `crashes_total`. Without it a crash only shows in logcat.
 
+- Action `play-sound` (feature `play_sound`), payload `{"kind": "wake" | "thinking" | "alarm",
+  "seconds": N}`: plays the sound in use the way it plays for real (the wake sound through the
+  same player, the thinking sound with its intro, the alarm through the alarm player without
+  changing the alarm setting or the screen). The looping ones stop after `seconds` (default 4,
+  1–10). Never over an interaction or a real alarm. Reply: status `sound_test`
+  `{kind, sound, result: played | none | busy}`.
+- Action `update-custom-files` (feature `update_custom_files`): downloads the custom files HA
+  listed in the latest settings (`custom_files`) now, instead of only when the satellite starts,
+  then sends capabilities with the new sounds. A file is only fetched under a new name: a changed
+  sound must be published under another file name.
+
 ## Other extensions (by feature name)
 
 `thinking_sound`, `thinking_intro_sound`, `thinking_delay`, `voice_gain`, `wake_word_clips`,
