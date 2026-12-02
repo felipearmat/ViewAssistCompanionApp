@@ -65,5 +65,5 @@ val CASA_FEATURES = listOf(
     "play_test_sweep", "play_test_aec", "play_test_id", "aec_delay_ms", "voice_eq", "mic_loudness",
     "output_key", "output_status", "play_test_step", "play_test_player_gain",
     "layer_volume_mode", "aec_delay_measure_v2", "test_snr", "alarm_volume_mode",
-    "app_crash", "satellite_running", "request_audio_variants",
+    "app_crash", "satellite_running", "request_audio_variants", "play_sound", "update_custom_files",
 )

@@ -16,6 +16,7 @@ import com.msp1974.vacompanion.audio.DetectionBuffer
 import com.msp1974.vacompanion.audio.BluetoothKeepAlive
 import com.msp1974.vacompanion.audio.MicLevelMonitor
 import com.msp1974.vacompanion.audio.MicrophoneAudioStream
+import com.msp1974.vacompanion.audio.SoundTest
 import com.msp1974.vacompanion.broadcasts.BroadcastSender
 import com.msp1974.vacompanion.broadcasts.VacaUdpBroadcast
 import com.msp1974.vacompanion.data.AvailableAlarms
@@ -1162,6 +1163,15 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     val payload = Json.parseToJsonElement(payloadStr).jsonObject
                     handleAlarmAction(payload["activate"]?.jsonPrimitive?.booleanOrNull ?: false)
                 }
+                // HA added or changed custom files (sounds, alarms, wake words): fetch them now,
+                // instead of only when the satellite starts. The list comes with the settings.
+                "update-custom-files" -> scope.launch { customFilesLoader() }
+                // A sound test from HA: the sound in use, played the way it plays for real.
+                "play-sound" -> {
+                    val test = SoundTest.parse(payloadStr)
+                    if (test == null) Timber.w("Unknown sound test: $payloadStr")
+                    else scope.launch { playSoundTest(test) }
+                }
                 "navigate" -> if (payloadStr.isNotEmpty()) {
                     // "url" (a full URL or a path in HA), or "path" as some callers send it.
                     val p = Json.parseToJsonElement(payloadStr).jsonObject
@@ -1224,21 +1234,68 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         }
     }
 
+    /** The alarm sound in use: a downloaded custom file, an asset, or the default. */
+    private fun alarmUri(): String {
+        val alarm = config.availableAlarms.find { it.id == config.alarmSound } ?: return "asset:///alarm/default.mp3"
+        return if (alarm.custom) {
+            java.io.File("${context.filesDir}/${CustomFileDownloader.CUSTOM_DIR}/${CustomFileDownloader.ALARMS_DIR}", alarm.filename).toUri().toString()
+        } else {
+            "asset:///alarm/${alarm.filename}"
+        }
+    }
+
+    /**
+     * Plays [test] (custom action "play-sound") and reports to HA (status "sound_test"):
+     * "played", "none" (that sound is set to none) or "busy" (an interaction or a real alarm is
+     * on - a test never plays over them). The looping sounds stop after the test's seconds.
+     */
+    private suspend fun playSoundTest(test: SoundTest) {
+        val result = if (audioPipeline != null || isResponding() || mediaManager.alarmPlayer.isSounding()) {
+            "busy"
+        } else when (test.kind) {
+            SoundTest.Kind.WAKE -> if (config.wakeWordSound == "none") "none" else {
+                playWakeWordDetectionSound()
+                "played"
+            }
+            SoundTest.Kind.THINKING -> {
+                val loop = if (config.thinkingSound != "none") resolveWakeSoundUri(config.thinkingSound) else null
+                val intro = if (config.thinkingIntroSound != "none") resolveWakeSoundUri(config.thinkingIntroSound) else null
+                if (loop == null) "none" else {
+                    mediaManager.thinkingPlayer.start(loop, intro, 0)
+                    delay(test.seconds * 1000L)
+                    mediaManager.thinkingPlayer.stop()
+                    "played"
+                }
+            }
+            // The alarm player only: no alarm setting is changed and the screen is left alone.
+            SoundTest.Kind.ALARM -> {
+                withContext(Dispatchers.Main) { mediaManager.alarmPlayer.start(alarmUri()) }
+                delay(test.seconds * 1000L)
+                withContext(Dispatchers.Main) { mediaManager.alarmPlayer.stop() }
+                "played"
+            }
+        }
+        val sound = when (test.kind) {
+            SoundTest.Kind.WAKE -> config.wakeWordSound
+            SoundTest.Kind.THINKING -> config.thinkingSound
+            SoundTest.Kind.ALARM -> config.alarmSound
+        }
+        Timber.i("Sound test ${test.kind.id} ($sound): $result")
+        runCatching {
+            sendStatus(buildJsonObject {
+                putJsonObject("sound_test") {
+                    put("kind", test.kind.id)
+                    put("sound", sound)
+                    put("result", result)
+                }
+            })
+        }
+    }
+
     private suspend fun handleAlarmAction(enable: Boolean) {
         withContext(Dispatchers.Main) {
             if (enable) {
-                val alarm = config.availableAlarms.find { it.id == config.alarmSound }
-                val mediaUri = if (alarm != null) {
-                    if (alarm.custom) {
-                        java.io.File("${context.filesDir}/${CustomFileDownloader.CUSTOM_DIR}/${CustomFileDownloader.ALARMS_DIR}", alarm.filename).toUri().toString()
-                    } else {
-                        "asset:///alarm/${alarm.filename}"
-                    }
-                } else {
-                    "asset:///alarm/default.mp3"
-                }
-
-                mediaManager.alarmPlayer.start(mediaUri)
+                mediaManager.alarmPlayer.start(alarmUri())
                 config.eventBroadcaster.notifyEvent(Event("screenWake", "", ""))
             } else {
                 mediaManager.alarmPlayer.stop()
