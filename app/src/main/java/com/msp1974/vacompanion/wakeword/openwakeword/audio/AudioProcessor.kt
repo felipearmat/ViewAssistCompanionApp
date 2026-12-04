@@ -50,6 +50,12 @@ internal class AudioProcessor(
         return getFeatures(16, -1)
     }
 
+    /** The [n] most recent embeddings, oldest first, or null while fewer are held. */
+    fun recentFeatures(n: Int): Array<FloatArray>? {
+        val buffer = featureBuffer ?: return null
+        return if (buffer.size >= n) buffer.copyOfRange(buffer.size - n, buffer.size) else null
+    }
+
     private fun streamingFeatures(audioBuffer: FloatArray): Int {
         var processedSamples = 0
         accumulatedSamples = 0

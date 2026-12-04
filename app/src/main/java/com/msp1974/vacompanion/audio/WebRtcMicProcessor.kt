@@ -117,6 +117,10 @@ class WebRtcMicProcessor(
          * such as on a device the native library doesn't support. The microphone then carries on
          * without gain control or noise suppression.
          */
+        /** True once WebRTC processing (with its gain control) has started on this device. */
+        @Volatile var active = false
+            private set
+
         fun create(echoCancellation: Boolean = false): WebRtcMicProcessor? = try {
             val config = WebRtcApm.Config().apply {
                 aecEnabled = echoCancellation
@@ -129,6 +133,7 @@ class WebRtcMicProcessor(
             }
             val apm = WebRtcApm(config)
             Timber.i("WebRTC audio processing started (echo cancellation ${if (echoCancellation) "on" else "off"})")
+            active = true
             WebRtcMicProcessor(
                 apm::processCaptureStream,
                 apm::close,
@@ -137,6 +142,7 @@ class WebRtcMicProcessor(
         } catch (t: Throwable) {
             // Includes UnsatisfiedLinkError, which is an Error, not an Exception.
             Timber.e(t, "WebRTC audio processing is not available on this device")
+            active = false
             null
         }
 

@@ -380,6 +380,20 @@ class APPConfig @Inject constructor(val context: Context) {
             this.sharedPrefs.edit { putString("finished_speaking_detection", value) }
         }
 
+    // Wake word verifier, a second model checked before the wake sound and the arbitration:
+    // "off", "observe" (score reported, never blocks) or "block" (a detection scored under
+    // verifierThreshold is dropped). verifierModel names the file in the custom "verificador"
+    // folder; empty = the newest one there.
+    var verifierMode: String
+        get() = (this.sharedPrefs.getString("verifier_mode", "observe") ?: "observe").takeIf { it in VERIFIER_MODES } ?: "observe"
+        set(value) { this.sharedPrefs.edit { putString("verifier_mode", value) } }
+    var verifierThreshold: Float
+        get() = this.sharedPrefs.getFloat("verifier_threshold", 0.5f).coerceIn(0f, 1f)
+        set(value) { this.sharedPrefs.edit { putFloat("verifier_threshold", value.coerceIn(0f, 1f)) } }
+    var verifierModel: String
+        get() = this.sharedPrefs.getString("verifier_model", "") ?: ""
+        set(value) { this.sharedPrefs.edit { putString("verifier_model", value.trim()) } }
+
     // Wake word threshold while this device plays music (0-1; 0 = use the normal threshold).
     // Music lowers the score of a real wake word, so a lower bar can be set for when it plays;
     // it is never taken below MUSIC_THRESHOLD_FLOOR. Meant to be set by a calibration that
@@ -1000,6 +1014,9 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["layer_db_per_step"]?.jsonPrimitive?.floatOrNull?.let { layerDbPerStep = it }
         settings["local_end_of_speech"]?.jsonPrimitive?.booleanOrNull?.let { localEndOfSpeech = it }
         settings["finished_speaking_detection"]?.jsonPrimitive?.contentOrNull?.let { finishedSpeakingDetection = it }
+        settings["verifier_mode"]?.jsonPrimitive?.contentOrNull?.let { if (it in VERIFIER_MODES) verifierMode = it }
+        settings["verifier_threshold"]?.jsonPrimitive?.floatOrNull?.let { verifierThreshold = it }
+        settings["verifier_model"]?.jsonPrimitive?.contentOrNull?.let { verifierModel = it }
         settings["volume_diagnostics"]?.jsonPrimitive?.booleanOrNull?.let { volumeDiagnostics = it }
         settings["duck_attack_ms"]?.jsonPrimitive?.floatOrNull?.let { duckAttackMs = it.toInt() }
         settings["duck_release_ms"]?.jsonPrimitive?.floatOrNull?.let { duckReleaseMs = it.toInt() }
@@ -1095,6 +1112,7 @@ class APPConfig @Inject constructor(val context: Context) {
     companion object {
         /** The music threshold is never taken below this, to keep false wakes from the music down. */
         const val MUSIC_THRESHOLD_FLOOR = 0.3f
+        val VERIFIER_MODES = listOf("off", "observe", "block")
         const val NAME = "VACA"
         const val SERVER_PORT = 10800
         const val DEFAULT_HA_HTTP_PORT = 8123

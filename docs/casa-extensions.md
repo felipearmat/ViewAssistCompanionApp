@@ -108,6 +108,27 @@ Metadata: `event_id` (the pipeline's, as in `wake_word_clip`), `variant`, `sampl
 `aec_active`, `app_build`, `output_key`, `echo_cancellation`, `mic_source`. The assistant's own voice
 is not in the echo reference of any variant. Lost arbitrations and TTS-only pipelines send nothing.
 
+## Wake word verifier (feature `wake_word_verifier`)
+
+A second model, trained on the household's real and false wake words, checks each detection of an
+openWakeWord engine before the wake sound plays and before the arbitration, so a false wake can't win
+over a real one on another device. It reads the same embeddings as the wake word model:
+input float32 `[1, 16, 96]` (16 embeddings of 80 ms), output float32 `[1, 1]` (0–1). At the detection
+frame k it is run on the windows ending at k-2, k-1 and k, and the score is the highest; nothing heard
+after the detection is used. It runs only on frames that reach the wake word threshold.
+
+- Model: a `.tflite` in the custom folder `verificador` (HA lists it in `custom_files.verificador`).
+  As with sounds, a new model must come under a new file name.
+- Settings: `verifier_mode` `off` | `observe` (default: scored and reported, never blocks) | `block`;
+  `verifier_threshold` (0–1, default 0.5; only used by `block`); `verifier_model` (file name, with or
+  without `.tflite`; empty = the newest file in the folder).
+- Status `wake_word_detection` gains `verifier`: `{score, threshold, mode, decision, ms, model}`, with
+  `decision` = `pass` | `blocked` | `off` | `no_model` (no model, or it failed: the detection goes on).
+- When blocked: status `wake_word_blocked` `{event_id, timestamp, wake_word, wake_word_id, wake_score,
+  verifier_score, threshold, ms, model, music_playing, level}`; no sound, no listening, no arbitration.
+  With wake word clips on, its clip is sent with outcome `verifier_blocked`.
+- Not checked: wake words heard while responding (interruptions), manual wakes and microWakeWord.
+
 ## Health
 
 - `capabilities` → `satellite_running`: whether the voice satellite itself runs (the app can be

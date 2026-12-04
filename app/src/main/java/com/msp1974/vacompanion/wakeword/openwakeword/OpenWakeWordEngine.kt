@@ -13,6 +13,7 @@ import com.msp1974.vacompanion.wakeword.openwakeword.audio.AudioProcessor
 import com.msp1974.vacompanion.wakeword.openwakeword.ml.ModelRunner
 import com.msp1974.vacompanion.wakeword.openwakeword.ml.OnnxModelRunner
 import com.msp1974.vacompanion.wakeword.openwakeword.ml.TfliteModelRunner
+import com.msp1974.vacompanion.wakeword.openwakeword.ml.WakeWordVerifier
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import timber.log.Timber
@@ -50,6 +51,10 @@ class OpenWakeWordEngine(
 
     private val lastScores = mutableMapOf<String, Float>()
     private val audioDSP = AudioDSP()
+
+    // Wake word verifier, loaded on the first frame that needs it and reloaded when its file changes.
+    private var verifier: WakeWordVerifier? = null
+    private var verifierKey: String? = null
 
     /**
      * Flow of wake word detection events.
@@ -202,16 +207,22 @@ class OpenWakeWordEngine(
 
         if (isEnabled) {
             val audioFeatures = _audioProcessor.getAudioFeatures(audioBuffer)
+            // Run once per frame at most, and only on frames that reach the threshold.
+            var verifierScore: WakeWordEngineProvider.VerifierScore? = null
             modelProcessors.map { (wakeWordWithId, processor) ->
                 try {
                     val score = processor.process(audioFeatures)
+                    if (verifierScore == null && score >= config.effectiveWakeWordThreshold && config.verifierMode != "off") {
+                        verifierScore = verify()
+                    }
                     detections.add(
                         WakeWordDetection(
                             wakeWordWithId.id,
                             wakeWordWithId.wakeWord.wake_word,
                             isWakeWordDetected(score),
                             score,
-                            timestamp = timestamp
+                            timestamp = timestamp,
+                            verifier = if (score >= config.effectiveWakeWordThreshold) verifierScore else null,
                         )
                     )
                 } catch (e: RuntimeException) {
@@ -223,6 +234,35 @@ class OpenWakeWordEngine(
             }
         }
         return detections
+    }
+
+    /** Scores the embeddings up to this frame with the verifier; a null score if there is no model or it fails. */
+    private fun verify(): WakeWordEngineProvider.VerifierScore {
+        val started = System.nanoTime()
+        val model = currentVerifier()
+        val score = model?.let { v ->
+            runCatching { _audioProcessor.recentFeatures(WakeWordVerifier.NEEDED)?.let { v.score(it) } }
+                .onFailure { Timber.e(it, "Wake word verifier failed") }
+                .getOrNull()
+        }
+        val ms = (System.nanoTime() - started) / 1_000_000.0
+        return WakeWordEngineProvider.VerifierScore(score, ms, model?.name)
+    }
+
+    private fun currentVerifier(): WakeWordVerifier? {
+        val file = WakeWordVerifier.modelFile(context, config.verifierModel)
+        val key = file?.let { "${it.absolutePath}:${it.lastModified()}:${it.length()}" }
+        if (key != verifierKey) {
+            verifier?.close()
+            verifier = file?.let { f ->
+                runCatching { WakeWordVerifier(f) }
+                    .onSuccess { Timber.i("Wake word verifier loaded: ${f.name}") }
+                    .onFailure { Timber.e(it, "Unable to load wake word verifier ${f.name}") }
+                    .getOrNull()
+            }
+            verifierKey = key
+        }
+        return verifier
     }
 
     private fun isWakeWordDetected(probability: Float): Boolean {
@@ -292,6 +332,9 @@ class OpenWakeWordEngine(
         stop()
         modelProcessors.values.forEach { it.close() }
         modelProcessors.clear()
+        verifier?.close()
+        verifier = null
+        verifierKey = null
         _audioProcessor.close()
     }
 

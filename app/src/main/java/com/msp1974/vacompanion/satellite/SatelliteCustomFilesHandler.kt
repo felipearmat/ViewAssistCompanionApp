@@ -107,6 +107,8 @@ class SatelliteCustomFilesHandler(
         // Download Sounds and Alarms
         if (downloadAllGenericFiles(customFiles, CustomFileDownloader.SOUNDS_DIR, force)) hasDownloaded = true
         if (downloadAllGenericFiles(customFiles, CustomFileDownloader.ALARMS_DIR, force)) hasDownloaded = true
+        // Wake word verifier models (as for sounds, a new model comes under a new file name).
+        if (downloadAllGenericFiles(customFiles, CustomFileDownloader.VERIFIER_DIR, force)) hasDownloaded = true
 
         return hasDownloaded
     }

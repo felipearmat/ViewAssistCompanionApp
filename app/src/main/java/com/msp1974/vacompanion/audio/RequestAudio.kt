@@ -154,7 +154,8 @@ object RequestAudio {
         val cut = maxOf(0, t.raw.samples - keep)
         val variants = buildList {
             add("raw" to t.raw); add("aec" to t.aec); add("processed" to t.processed)
-            if (withReference) add("reference" to t.reference)
+            // Nothing played during the request: the reference is only silence, so it isn't sent.
+            if (withReference && t.aecActive) add("reference" to t.reference)
         }
         for ((name, stream) in variants) {
             val pcm = stream.pcm().let { if (cut > 0 && it.size > cut * 2) it.copyOfRange(cut * 2, it.size) else it }
