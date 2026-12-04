@@ -115,7 +115,8 @@ openWakeWord engine before the wake sound plays and before the arbitration, so a
 over a real one on another device. It reads the same embeddings as the wake word model:
 input float32 `[1, 16, 96]` (16 embeddings of 80 ms), output float32 `[1, 1]` (0–1). At the detection
 frame k it is run on the windows ending at k-2, k-1 and k, and the score is the highest; nothing heard
-after the detection is used. It runs only on frames that reach the wake word threshold.
+after the detection is used. It runs on frames that reach the wake word threshold, and on frames
+from 0.25 up (near misses), whose score is only reported.
 
 - Model: a `.tflite` in the custom folder `verificador` (HA lists it in `custom_files.verificador`).
   As with sounds, a new model must come under a new file name.
@@ -124,6 +125,8 @@ after the detection is used. It runs only on frames that reach the wake word thr
   without `.tflite`; empty = the newest file in the folder).
 - Status `wake_word_detection` gains `verifier`: `{score, threshold, mode, decision, ms, model}`, with
   `decision` = `pass` | `blocked` | `off` | `no_model` (no model, or it failed: the detection goes on).
+- Status `wake_word_near_miss` carries the same `verifier` object when the peak was 0.25 or more,
+  with `decision` = `near_miss` (never blocks or wakes anything).
 - When blocked: status `wake_word_blocked` `{event_id, timestamp, wake_word, wake_word_id, wake_score,
   verifier_score, threshold, ms, model, music_playing, level}`; no sound, no listening, no arbitration.
   With wake word clips on, its clip is sent with outcome `verifier_blocked`.

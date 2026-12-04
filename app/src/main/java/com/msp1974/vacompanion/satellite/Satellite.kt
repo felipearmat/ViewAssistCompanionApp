@@ -833,11 +833,15 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         }.onFailure { Timber.e(it, "Unable to send wake word detection status") }
     }
 
-    /** pass | blocked | off | no_model; only "blocked" stops a detection, and only in block mode. */
+    /**
+     * pass | blocked | off | no_model, or near_miss for a score under the wake word threshold (only
+     * reported). Only "blocked" stops a detection, and only in block mode.
+     */
     private fun verifierDecision(detection: WakeWordEngineProvider.WakeWordDetection): String {
         val mode = config.verifierMode
         if (mode == "off") return "off"
         val score = detection.verifier?.score ?: return "no_model"
+        if (detection.score < config.effectiveWakeWordThreshold) return "near_miss"
         return if (mode == "block" && score < config.verifierThreshold) "blocked" else "pass"
     }
 
@@ -892,8 +896,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             // Background noise before the detection: raw microphone, and as the engine got it.
             microphone.level.floorDbfs()?.let { put("noise_floor_dbfs", it) }
             microphone.processedLevel.floorDbfs()?.let { put("noise_floor_proc_dbfs", it) }
-            // The verifier's opinion, on frames that reached the threshold (not on manual wakes).
-            if (detection.wakeWordId != "manual_wake" && detection.score >= config.effectiveWakeWordThreshold) {
+            // The verifier's opinion, on frames that reached the threshold, and on near misses it
+            // scored (not on manual wakes).
+            if (detection.wakeWordId != "manual_wake" &&
+                (detection.score >= config.effectiveWakeWordThreshold || detection.verifier != null)) {
                 put("verifier", verifierJson(detection))
             }
         }
