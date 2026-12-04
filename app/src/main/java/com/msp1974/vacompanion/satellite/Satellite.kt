@@ -666,6 +666,13 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         if (isResponding()) return
 
         if (arbitratingWakeWord) return
+
+        // The verifier turned it down: no sound, no listening, and no arbitration, so a false wake
+        // here can't win over a real one elsewhere. HA is told, and the clip kept for training.
+        if (verifierDecision(detection) == "blocked") {
+            reportBlockedWakeWord(detection)
+            return
+        }
         arbitratingWakeWord = true
 
         var buffer: DetectionBuffer? = null
@@ -826,6 +833,51 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         }.onFailure { Timber.e(it, "Unable to send wake word detection status") }
     }
 
+    /** pass | blocked | off | no_model; only "blocked" stops a detection, and only in block mode. */
+    private fun verifierDecision(detection: WakeWordEngineProvider.WakeWordDetection): String {
+        val mode = config.verifierMode
+        if (mode == "off") return "off"
+        val score = detection.verifier?.score ?: return "no_model"
+        return if (mode == "block" && score < config.verifierThreshold) "blocked" else "pass"
+    }
+
+    private fun verifierJson(detection: WakeWordEngineProvider.WakeWordDetection) = buildJsonObject {
+        put("score", detection.verifier?.score)
+        put("threshold", config.verifierThreshold)
+        put("mode", config.verifierMode)
+        put("decision", verifierDecision(detection))
+        put("ms", detection.verifier?.ms?.let { Math.round(it * 10) / 10.0 })
+        put("model", detection.verifier?.model)
+    }
+
+    private fun reportBlockedWakeWord(detection: WakeWordEngineProvider.WakeWordDetection) {
+        val level = MicLevelMonitor.calibrated(
+            microphone.level.peakDbfs(MicLevelMonitor.WAKE_WORD_WINDOW_MS), config.wakeLevelOffsetDb + config.levelOffsetDb
+        )
+        Timber.i("Wake word ${detection.wakeWord} (score ${detection.score}) blocked by the verifier: ${detection.verifier?.score} < ${config.verifierThreshold}")
+        runCatching {
+            sendStatus(buildJsonObject {
+                put("wake_word_blocked", buildJsonObject {
+                    put("event_id", detection.timestamp)
+                    put("timestamp", isoNow())
+                    put("wake_word", detection.wakeWord)
+                    put("wake_word_id", detection.wakeWordId)
+                    put("wake_score", detection.score)
+                    put("verifier_score", detection.verifier?.score)
+                    put("threshold", config.verifierThreshold)
+                    put("ms", detection.verifier?.ms?.let { Math.round(it * 10) / 10.0 })
+                    put("model", detection.verifier?.model)
+                    put("music_playing", config.musicPlaying)
+                    level?.let { put("level", it) }
+                })
+            })
+        }.onFailure { Timber.e(it, "Unable to send blocked wake word status") }
+        if (config.wakeWordClipsEnabled) {
+            wakeClips.onDetected(detection.timestamp, detectionJson(detection, level))
+            wakeClips.finish(detection.timestamp, "verifier_blocked")
+        }
+    }
+
     private fun detectionJson(detection: WakeWordEngineProvider.WakeWordDetection, level: Float?) =
         buildJsonObject {
             put("event_id", detection.timestamp)
@@ -840,6 +892,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             // Background noise before the detection: raw microphone, and as the engine got it.
             microphone.level.floorDbfs()?.let { put("noise_floor_dbfs", it) }
             microphone.processedLevel.floorDbfs()?.let { put("noise_floor_proc_dbfs", it) }
+            // The verifier's opinion, on frames that reached the threshold (not on manual wakes).
+            if (detection.wakeWordId != "manual_wake" && detection.score >= config.effectiveWakeWordThreshold) {
+                put("verifier", verifierJson(detection))
+            }
         }
 
     // A wake word that rose but stayed under the threshold: report it (score, music, output) so

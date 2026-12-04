@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.os.Build
 import com.msp1974.vacompanion.ui.VAViewModel
 import com.msp1974.vacompanion.audio.MicrophoneInput
+import com.msp1974.vacompanion.audio.WebRtcMicProcessor
 import com.msp1974.vacompanion.settings.APPConfig
 
 private const val DEVICES = "Audio Devices"
@@ -36,7 +37,7 @@ fun audioConfig(vm: VAViewModel): ConfigSection {
             get = get, set = set)
 
     return ConfigSection(
-        "Audio", Icons.AutoMirrored.Filled.VolumeUp, listOf(
+        "Audio", Icons.AutoMirrored.Filled.VolumeUp, listOfNotNull(
             ConfigItem.Options(DEVICES, "Microphone", null, Icons.Default.Mic, key = "audio_input",
                 optionsProvider = {
                     listOf(ConfigOption("-1", "Automatic")) +
@@ -52,6 +53,9 @@ fun audioConfig(vm: VAViewModel): ConfigSection {
                 get = { c.audioOutputId.toString() }, set = { c.audioOutputId = it.toInt() },
                 toHaValue = { it.toInt() }),
 
+            // With WebRTC running its gain control already sets the level; a gain applied after it
+            // only makes the voice clip, so the setting is not offered.
+            if (WebRtcMicProcessor.active) null else
             ConfigItem.IntValue(MIC, "Microphone gain", "Boost or reduce the microphone level", Icons.Default.GraphicEq,
                 key = "mic_gain", min = -10, max = 10, unit = " dB",
                 get = { c.micGain }, set = { c.micGain = it }),

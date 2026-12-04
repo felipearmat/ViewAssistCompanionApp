@@ -53,6 +53,7 @@ class CustomFileDownloader(private val context: Context, val deviceManager: Devi
         const val WAKEWORDS_DIR = "wakewords"
         const val SOUNDS_DIR = "wakeword_sounds"
         const val ALARMS_DIR = "alarms"
+        const val VERIFIER_DIR = "verificador"
     }
 
     /**

@@ -142,7 +142,8 @@ open class WakeWordEngine(
                                 it.detection.wakeWordId,
                                 it.detection.wakeWord,
                                 it.detection.score >= config.effectiveWakeWordThreshold,
-                                it.detection.score.round(2)
+                                it.detection.score.round(2),
+                                verifier = it.detection.verifier,
                             )
                             emit(WakeWordEngineProvider.AudioResult.WakeDetected(detectInfo))
                         }

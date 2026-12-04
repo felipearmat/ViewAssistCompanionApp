@@ -18,8 +18,12 @@ abstract class WakeWordEngineProvider {
         val detected: Boolean,
         val score: Float,
         var vadScore: Float = 1.0f,
-        val timestamp: Long = System.currentTimeMillis()
+        val timestamp: Long = System.currentTimeMillis(),
+        val verifier: VerifierScore? = null,
     )
+
+    /** The wake word verifier's opinion on a detection frame; [score] is null when it had no model or failed. */
+    data class VerifierScore(val score: Float?, val ms: Double, val model: String?)
 
     open fun start(): Flow<AudioResult>? {
         return null
