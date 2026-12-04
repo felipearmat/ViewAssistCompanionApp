@@ -38,6 +38,11 @@ class OpenWakeWordEngine(
     private val detectionCooldownMs: Long = 2000L,
 ): WakeWordEngineProvider() {
 
+    private companion object {
+        /** Near misses from this score on are scored by the verifier as well (never blocked). */
+        const val VERIFY_NEAR_MISS_FROM = 0.25f
+    }
+
     private val assetManager: AssetManager = context.assets
     private val modelProcessors = mutableMapOf<WakeWordWithId, ModelProcessor>()
     private val detectionCooldowns = mutableMapOf<String, Long>()
@@ -207,12 +212,14 @@ class OpenWakeWordEngine(
 
         if (isEnabled) {
             val audioFeatures = _audioProcessor.getAudioFeatures(audioBuffer)
-            // Run once per frame at most, and only on frames that reach the threshold.
+            // Run once per frame at most, and only on frames that reach the threshold or rise close
+            // to it (near misses get the score too, to study a lower threshold).
+            val verifyFrom = minOf(VERIFY_NEAR_MISS_FROM, config.effectiveWakeWordThreshold)
             var verifierScore: WakeWordEngineProvider.VerifierScore? = null
             modelProcessors.map { (wakeWordWithId, processor) ->
                 try {
                     val score = processor.process(audioFeatures)
-                    if (verifierScore == null && score >= config.effectiveWakeWordThreshold && config.verifierMode != "off") {
+                    if (verifierScore == null && score >= verifyFrom && config.verifierMode != "off") {
                         verifierScore = verify()
                     }
                     detections.add(
@@ -222,7 +229,7 @@ class OpenWakeWordEngine(
                             isWakeWordDetected(score),
                             score,
                             timestamp = timestamp,
-                            verifier = if (score >= config.effectiveWakeWordThreshold) verifierScore else null,
+                            verifier = if (score >= verifyFrom) verifierScore else null,
                         )
                     )
                 } catch (e: RuntimeException) {
