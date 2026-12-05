@@ -390,6 +390,13 @@ class APPConfig @Inject constructor(val context: Context) {
     var verifierThreshold: Float
         get() = this.sharedPrefs.getFloat("verifier_threshold", 0.5f).coerceIn(0f, 1f)
         set(value) { this.sharedPrefs.edit { putFloat("verifier_threshold", value.coerceIn(0f, 1f)) } }
+    // Lower the music for a moment on a near miss over it: "on", "off" or "auto" (default: on
+    // wherever the verifier is on).
+    var nearMissDuck: String
+        get() = this.sharedPrefs.getString("near_miss_duck", "auto") ?: "auto"
+        set(value) { this.sharedPrefs.edit { putString("near_miss_duck", value) } }
+    val nearMissDuckEnabled: Boolean
+        get() = when (nearMissDuck) { "on" -> true; "off" -> false; else -> verifierMode != "off" }
     var verifierModel: String
         get() = this.sharedPrefs.getString("verifier_model", "") ?: ""
         set(value) { this.sharedPrefs.edit { putString("verifier_model", value.trim()) } }
@@ -1017,6 +1024,7 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["verifier_mode"]?.jsonPrimitive?.contentOrNull?.let { if (it in VERIFIER_MODES) verifierMode = it }
         settings["verifier_threshold"]?.jsonPrimitive?.floatOrNull?.let { verifierThreshold = it }
         settings["verifier_model"]?.jsonPrimitive?.contentOrNull?.let { verifierModel = it }
+        settings["near_miss_duck"]?.jsonPrimitive?.contentOrNull?.let { if (it in listOf("on", "off", "auto")) nearMissDuck = it }
         settings["volume_diagnostics"]?.jsonPrimitive?.booleanOrNull?.let { volumeDiagnostics = it }
         settings["duck_attack_ms"]?.jsonPrimitive?.floatOrNull?.let { duckAttackMs = it.toInt() }
         settings["duck_release_ms"]?.jsonPrimitive?.floatOrNull?.let { duckReleaseMs = it.toInt() }
