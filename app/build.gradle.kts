@@ -49,6 +49,29 @@ android {
         buildConfig = true
     }
 
+    // Two apps from one code base: "satelite" is the dedicated satellite phone (home screen,
+    // device owner, always listening); "cliente" is a separate app for a person's own phone
+    // (another package, so both can be installed): no home screen or device admin, listening
+    // only while the app is open unless "listen always" is on, and a talk button.
+    flavorDimensions += "uso"
+    productFlavors {
+        create("satelite") {
+            dimension = "uso"
+            isDefault = true
+            buildConfigField("boolean", "CLIENT_APP", "false")
+            manifestPlaceholders["homeCategory"] = "android.intent.category.HOME"
+            manifestPlaceholders["showWhenLocked"] = "true"
+        }
+        create("cliente") {
+            dimension = "uso"
+            applicationIdSuffix = ".cliente"
+            versionNameSuffix = "-cliente"
+            buildConfigField("boolean", "CLIENT_APP", "true")
+            manifestPlaceholders["homeCategory"] = "android.intent.category.DEFAULT"
+            manifestPlaceholders["showWhenLocked"] = "false"
+        }
+    }
+
     signingConfigs {
         create("release") {
             storeFile = file(System.getenv("KEYSTORE_FILE") ?: "release.keystore")

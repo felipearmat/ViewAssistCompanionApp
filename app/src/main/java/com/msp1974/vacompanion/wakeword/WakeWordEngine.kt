@@ -32,7 +32,7 @@ open class WakeWordEngine(
     // mute arriving later would never be redelivered, losing it until the app restarted
     // (see issue #57). Seeded from config.isMuted so a fresh engine still starts correct.
     @Volatile
-    private var requestedMuted: Boolean = config.isMuted
+    private var requestedMuted: Boolean = config.wakeWordMuted
 
     private suspend fun get(): WakeWordEngineProvider? {
         Timber.i("Starting $engine wake word engine")

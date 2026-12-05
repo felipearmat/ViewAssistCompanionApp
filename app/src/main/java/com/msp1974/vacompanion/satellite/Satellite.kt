@@ -983,6 +983,19 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         AssistIndicator.set(if (config.assistIndicatorEnabled) state else AssistIndicator.State.IDLE)
     }
 
+    /** Listen now, as if the wake word was heard (HA's "wake" action, the client app's talk button). */
+    fun manualWake() {
+        scope.launch {
+            handleWakeWordDetection(WakeWordEngineProvider.WakeWordDetection(
+                wakeWordId = "manual_wake",
+                wakeWord = "Manual Wake",
+                detected = true,
+                score = 1.0f,
+                timestamp = System.currentTimeMillis(),
+            ))
+        }
+    }
+
     fun muteMicrophone(muted: Boolean) {
         runCatching {
             wakeWordHandler?.engine?.setMuted(muted)
@@ -1243,15 +1256,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 "remove_accounts" -> scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     com.msp1974.vacompanion.device.ManagedDevice.removeAccounts(context)
                 }
-                "wake" -> scope.launch {
-                    handleWakeWordDetection(WakeWordEngineProvider.WakeWordDetection(
-                        wakeWordId = "manual_wake",
-                        wakeWord = "Manual Wake",
-                        detected = true,
-                        score = 1.0f,
-                        timestamp = System.currentTimeMillis(),
-                    ))
-                }
+                "wake" -> manualWake()
                 "alarm" -> if (payloadStr.isNotEmpty()) {
                     val payload = Json.parseToJsonElement(payloadStr).jsonObject
                     handleAlarmAction(payload["activate"]?.jsonPrimitive?.booleanOrNull ?: false)

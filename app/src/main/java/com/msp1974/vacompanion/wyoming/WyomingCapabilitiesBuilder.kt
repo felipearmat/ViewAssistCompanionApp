@@ -36,6 +36,9 @@ class WyomingCapabilitiesBuilder @Inject constructor(private val deviceManager: 
             put("casa_protocol", CASA_PROTOCOL)
             // Whether the voice satellite itself runs (the app can be connected with it stopped).
             put("satellite_running", deviceManager.status.value.wyoming.satelliteRunning)
+            // The client app (a person's own phone) or a dedicated satellite.
+            put("client_app", com.msp1974.vacompanion.BuildConfig.CLIENT_APP)
+            put("listen_always", config.listenAlways)
             // Wake word verifier as the engine last found it (checked every ~10 s while listening).
             com.msp1974.vacompanion.wakeword.openwakeword.ml.WakeWordVerifier.status.let { s ->
                 put("verifier", buildJsonObject {
@@ -75,5 +78,5 @@ val CASA_FEATURES = listOf(
     "output_key", "output_status", "play_test_step", "play_test_player_gain",
     "layer_volume_mode", "aec_delay_measure_v2", "test_snr", "alarm_volume_mode",
     "app_crash", "satellite_running", "request_audio_variants", "play_sound", "update_custom_files",
-    "wake_word_verifier", "near_miss_duck", "verifier_status", "verifier_interrupt",
+    "wake_word_verifier", "near_miss_duck", "verifier_status", "verifier_interrupt", "client_app",
 )

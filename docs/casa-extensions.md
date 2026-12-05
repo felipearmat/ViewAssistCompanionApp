@@ -143,6 +143,20 @@ from 0.25 up (near misses), whose score is only reported.
   loads soon after it arrives. Feature `verifier_status`.
 - Not checked: manual wakes, the wake word that stops a sounding alarm, and microWakeWord.
 
+## Client app (flavor `cliente`)
+
+The same code builds two apps (Gradle flavor dimension `uso`):
+- `satelite` (default, package `com.msp1974.vacompanion`): the dedicated satellite phone, as before.
+- `cliente` (package `com.msp1974.vacompanion.cliente`, name "Itakuá"): for a person's own phone, installable
+  next to the satellite app. Not a home screen, no device admin/owner, no update-restart receiver, no
+  write-settings, install-packages or all-packages permissions; not shown over the lock screen.
+  It listens for the wake word only while the app is on screen, unless the setting `listen_always` is on
+  (the foreground service notification stays as always). A talk button (bottom left) starts listening
+  without the wake word (same path as HA's `wake` action).
+- `capabilities` → `client_app` (true/false) and `listen_always`. Feature `client_app`.
+- Build tasks carry the flavor: `assembleSateliteRelease`, `assembleClienteRelease`,
+  `testSateliteDebugUnitTest`.
+
 ## Health
 
 - `capabilities` → `satellite_running`: whether the voice satellite itself runs (the app can be
