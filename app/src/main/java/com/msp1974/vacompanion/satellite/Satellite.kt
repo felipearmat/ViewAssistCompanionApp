@@ -523,6 +523,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                             // near miss.
                             Timber.i("Wake word heard while responding, not interrupting (no_barge_in)")
                             handleNearMiss(detection)
+                        } else if (!verifierAllowsInterrupt(detection)) {
+                            Timber.i("Interruption blocked by the verifier (score ${detection.verifier?.score})")
                         } else {
                             interruptResponse(detection)
                         }
@@ -852,6 +854,25 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         put("decision", verifierDecision(detection))
         put("ms", detection.verifier?.ms?.let { Math.round(it * 10) / 10.0 })
         put("model", detection.verifier?.model)
+    }
+
+    /**
+     * A wake word heard while responding: reported to HA with the verifier's score (status
+     * wake_word_interrupt), and turned down only in block mode with verifier_interrupt on.
+     */
+    private fun verifierAllowsInterrupt(detection: WakeWordEngineProvider.WakeWordDetection): Boolean {
+        val decision = verifierDecision(detection)
+        val blocked = decision == "blocked" && config.verifierInterrupt
+        runCatching {
+            sendStatus(buildJsonObject {
+                put("wake_word_interrupt", buildJsonObject {
+                    detectionJson(detection, null).forEach { (k, v) -> put(k, v) }
+                    put("interrupted", !blocked)
+                    put("verifier_interrupt", config.verifierInterrupt)
+                })
+            })
+        }.onFailure { Timber.e(it, "Unable to send wake word interrupt status") }
+        return !blocked
     }
 
     private fun reportBlockedWakeWord(detection: WakeWordEngineProvider.WakeWordDetection) {

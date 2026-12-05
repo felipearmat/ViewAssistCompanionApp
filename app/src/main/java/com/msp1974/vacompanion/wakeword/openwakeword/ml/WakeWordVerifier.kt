@@ -18,11 +18,17 @@ import java.nio.channels.FileChannel
  */
 internal class WakeWordVerifier(file: File) : AutoCloseable {
 
+    /** What the wake word engine last found: mode, model file, whether it loaded, and why not. */
+    data class Status(val mode: String, val model: String?, val loaded: Boolean, val error: String?)
+
     companion object {
         const val SUBDIR = "verificador"
         const val WINDOW = 16
         const val WINDOWS = 3
         const val EMBEDDING_SIZE = 96
+
+        /** The verifier as the wake word engine last found it, reported to HA in capabilities. */
+        @Volatile var status = Status("off", null, false, null)
 
         /** Embeddings needed for one score: the three windows overlap. */
         const val NEEDED = WINDOW + WINDOWS - 1
