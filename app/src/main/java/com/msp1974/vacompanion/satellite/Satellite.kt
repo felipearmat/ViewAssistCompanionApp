@@ -911,7 +911,17 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             microphone.level.peakDbfs(MicLevelMonitor.WAKE_WORD_WINDOW_MS), config.wakeLevelOffsetDb + config.levelOffsetDb
         )
         Timber.i("Wake word near miss: ${detection.wakeWord} peaked at ${detection.score}, threshold ${config.effectiveWakeWordThreshold}${if (config.musicPlaying) " (music playing)" else ""}")
-        val data = detectionJson(detection, level)
+        // Over music, a near miss lowers it for a moment so the second try is heard.
+        val ducked = config.nearMissDuckEnabled && config.sendspinStreaming && detection.score >= NEAR_MISS_DUCK_MIN_SCORE &&
+            audioPipeline == null && !isResponding() && !ambientCapture.active
+        if (ducked) {
+            Timber.i("Near miss over music: lowering it for $NEAR_MISS_DUCK_MS ms")
+            config.eventBroadcaster.notifyEvent(Event("nearMissDuck", "", NEAR_MISS_DUCK_MS))
+        }
+        val data = buildJsonObject {
+            detectionJson(detection, level).forEach { (k, v) -> put(k, v) }
+            put("ducked", ducked)
+        }
         runCatching {
             sendStatus(buildJsonObject { put("wake_word_near_miss", data) })
         }.onFailure { Timber.e(it, "Unable to send wake word near miss") }
@@ -2159,6 +2169,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         const val REOPEN_GRACE_MS = 700L
         // Near misses at or above this score also send their audio (when wake_word_clips is on).
         const val NEAR_MISS_CLIP_MIN_SCORE = 0.3f
+        const val NEAR_MISS_DUCK_MIN_SCORE = 0.25f
+        const val NEAR_MISS_DUCK_MS = 3_000L
         const val EVENT_LOCAL_WAKE_WORD_DETECTED = "localWakeWordDetected"
         // An output was connected or removed: players re-resolve their preferred output.
         const val EVENT_AUDIO_ROUTE_CHANGED = "audioRouteChanged"

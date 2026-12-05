@@ -127,6 +127,11 @@ from 0.25 up (near misses), whose score is only reported.
   `decision` = `pass` | `blocked` | `off` | `no_model` (no model, or it failed: the detection goes on).
 - Status `wake_word_near_miss` carries the same `verifier` object when the peak was 0.25 or more,
   with `decision` = `near_miss` (never blocks or wakes anything).
+- Near-miss duck (feature `near_miss_duck`): a near miss of 0.25 or more while Sendspin music plays
+  lowers the music to the ducking volume for 3 s, with no sound or screen, so a second try is heard.
+  Setting `near_miss_duck` `on` | `off` | `auto` (default: on wherever `verifier_mode` is not `off`).
+  `wake_word_near_miss` gains `ducked` (true when the duck was asked for; the player leaves the music
+  alone if something else already holds it down). Not while responding, listening or recording the room.
 - When blocked: status `wake_word_blocked` `{event_id, timestamp, wake_word, wake_word_id, wake_score,
   verifier_score, threshold, ms, model, music_playing, level}`; no sound, no listening, no arbitration.
   With wake word clips on, its clip is sent with outcome `verifier_blocked`.

@@ -586,7 +586,22 @@ class SendspinPlayer(
                 inConversation = false
                 remoteUnduck.run()
             }
+            // A near miss over the music: lower it for a moment, with no sound or screen, so the
+            // person's second try is heard. Left alone if anything else already holds it down.
+            "nearMissDuck" -> mainHandler.post {
+                val ms = (event.newValue as? Long) ?: return@post
+                if (inConversation || ducked || voiceHoldsFocus()) return@post
+                if (!synchronized(nowPlayingLock) { streamActive || groupPlaying }) return@post
+                duck()
+                mainHandler.removeCallbacks(nearMissUnduck)
+                mainHandler.postDelayed(nearMissUnduck, ms)
+            }
         }
+    }
+
+    // Ends a near-miss duck, unless a conversation or the assistant's voice has taken over since.
+    private val nearMissUnduck = Runnable {
+        if (!inConversation && !voiceHoldsFocus()) unduck()
     }
 
     private fun isRelevantTo(event: Event): Boolean =
