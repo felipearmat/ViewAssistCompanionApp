@@ -135,7 +135,13 @@ from 0.25 up (near misses), whose score is only reported.
 - When blocked: status `wake_word_blocked` `{event_id, timestamp, wake_word, wake_word_id, wake_score,
   verifier_score, threshold, ms, model, music_playing, level}`; no sound, no listening, no arbitration.
   With wake word clips on, its clip is sent with outcome `verifier_blocked`.
-- Not checked: wake words heard while responding (interruptions), manual wakes and microWakeWord.
+- Interruptions (a wake word heard while the assistant responds): status `wake_word_interrupt`
+  (detection fields + `verifier`, `interrupted`, `verifier_interrupt`). Blocked only in `block` mode with
+  the setting `verifier_interrupt` on (default off). Feature `verifier_interrupt`.
+- `capabilities` → `verifier`: `{mode, model, loaded, error}` (`error` = `no_model` or the load error), as
+  the engine last found it; the file and mode are checked every ~10 s while listening, so a new model
+  loads soon after it arrives. Feature `verifier_status`.
+- Not checked: manual wakes, the wake word that stops a sounding alarm, and microWakeWord.
 
 ## Health
 

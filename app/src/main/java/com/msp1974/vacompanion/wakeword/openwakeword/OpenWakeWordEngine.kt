@@ -41,6 +41,8 @@ class OpenWakeWordEngine(
     private companion object {
         /** Near misses from this score on are scored by the verifier as well (never blocked). */
         const val VERIFY_NEAR_MISS_FROM = 0.25f
+        /** How often (in 80 ms frames, ~10 s) the verifier's file and mode are checked while idle. */
+        const val VERIFIER_CHECK_FRAMES = 125
     }
 
     private val assetManager: AssetManager = context.assets
@@ -60,6 +62,7 @@ class OpenWakeWordEngine(
     // Wake word verifier, loaded on the first frame that needs it and reloaded when its file changes.
     private var verifier: WakeWordVerifier? = null
     private var verifierKey: String? = null
+    private var framesSinceVerifierCheck = VERIFIER_CHECK_FRAMES
 
     /**
      * Flow of wake word detection events.
@@ -211,6 +214,13 @@ class OpenWakeWordEngine(
         val detections = mutableListOf<WakeWordDetection>()
 
         if (isEnabled) {
+            // Load a new or changed model soon after it arrives, not on the first detection, so
+            // HA sees at once (capabilities) whether it loaded.
+            if (++framesSinceVerifierCheck >= VERIFIER_CHECK_FRAMES) {
+                framesSinceVerifierCheck = 0
+                if (config.verifierMode != "off") currentVerifier()
+                else WakeWordVerifier.status = WakeWordVerifier.Status("off", verifier?.name, verifier != null, null)
+            }
             val audioFeatures = _audioProcessor.getAudioFeatures(audioBuffer)
             // Run once per frame at most, and only on frames that reach the threshold or rise close
             // to it (near misses get the score too, to study a lower threshold).
@@ -261,13 +271,20 @@ class OpenWakeWordEngine(
         val key = file?.let { "${it.absolutePath}:${it.lastModified()}:${it.length()}" }
         if (key != verifierKey) {
             verifier?.close()
+            var error: String? = if (file == null) "no_model" else null
             verifier = file?.let { f ->
                 runCatching { WakeWordVerifier(f) }
                     .onSuccess { Timber.i("Wake word verifier loaded: ${f.name}") }
-                    .onFailure { Timber.e(it, "Unable to load wake word verifier ${f.name}") }
+                    .onFailure {
+                        Timber.e(it, "Unable to load wake word verifier ${f.name}")
+                        error = "${it.javaClass.simpleName}: ${it.message}".take(200)
+                    }
                     .getOrNull()
             }
             verifierKey = key
+            WakeWordVerifier.status = WakeWordVerifier.Status(config.verifierMode, file?.nameWithoutExtension, verifier != null, error)
+        } else if (WakeWordVerifier.status.mode != config.verifierMode) {
+            WakeWordVerifier.status = WakeWordVerifier.status.copy(mode = config.verifierMode)
         }
         return verifier
     }
