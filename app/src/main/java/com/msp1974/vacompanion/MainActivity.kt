@@ -196,6 +196,11 @@ class MainActivity : AppCompatActivity(), EventListener, ComponentCallbacks2 {
                             vaUiState.satelliteRunning -> {
                                 Box(modifier = Modifier.fillMaxSize()) {
                                     WebViewScreen(webView, chatWebView = chatWebView, drawerTimeoutS = config.drawerTimeout)
+                                    if (BuildConfig.CLIENT_APP && !vaUiState.showMenu) {
+                                        com.msp1974.vacompanion.ui.components.TalkButton {
+                                            config.eventBroadcaster.notifyEvent(Event("talkButton", "", true))
+                                        }
+                                    }
                                     if (vaUiState.showMenu) {
                                         SettingsLayout(
                                             viewModel = viewModel,
@@ -575,6 +580,18 @@ class MainActivity : AppCompatActivity(), EventListener, ComponentCallbacks2 {
         }
     }
 
+    // Client app: tell the satellite whether the app is on screen, as it listens only then
+    // (unless "listen always" is on).
+    override fun onStart() {
+        super.onStart()
+        if (BuildConfig.CLIENT_APP) config.appInForeground = true
+    }
+
+    override fun onStop() {
+        if (BuildConfig.CLIENT_APP) config.appInForeground = false
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         Timber.d("Main Activity resumed")
@@ -911,6 +928,11 @@ class MainActivity : AppCompatActivity(), EventListener, ComponentCallbacks2 {
     }
 
     private fun checkAndRequestWriteSettingsPermission() {
+        // The client app doesn't change the phone's settings (no permission to ask for).
+        if (BuildConfig.CLIENT_APP) {
+            checkAndRequestNotificationAccessPolicyPermission()
+            return
+        }
         if (config.canSetScreenWritePermission && !Settings.System.canWrite(applicationContext)) {
             val alertDialog = AlertDialog.Builder(this)
             Timber.d("Requesting write settings permission")

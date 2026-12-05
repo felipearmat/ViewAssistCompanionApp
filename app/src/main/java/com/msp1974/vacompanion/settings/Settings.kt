@@ -390,6 +390,28 @@ class APPConfig @Inject constructor(val context: Context) {
     var verifierThreshold: Float
         get() = this.sharedPrefs.getFloat("verifier_threshold", 0.5f).coerceIn(0f, 1f)
         set(value) { this.sharedPrefs.edit { putFloat("verifier_threshold", value.coerceIn(0f, 1f)) } }
+    // Client app only: listen for the wake word also while the app is not on screen (the
+    // foreground service notification stays). Off: it listens only while the app is open.
+    var listenAlways: Boolean
+        get() = this.sharedPrefs.getBoolean("listen_always", false)
+        set(value) {
+            val old = listenAlways
+            this.sharedPrefs.edit { putBoolean("listen_always", value) }
+            if (old != value) eventBroadcaster.notifyEvent(Event("listenAlways", old, value))
+        }
+
+    // Client app only: whether the app is on screen (set by MainActivity).
+    @Volatile var appInForeground: Boolean = true
+        set(value) {
+            val old = field
+            field = value
+            if (old != value) eventBroadcaster.notifyEvent(Event("appInForeground", old, value))
+        }
+
+    /** Whether the wake word engine should be muted now: muted by the user, or a client app in the background. */
+    val wakeWordMuted: Boolean
+        get() = isMuted || (com.msp1974.vacompanion.BuildConfig.CLIENT_APP && !appInForeground && !listenAlways)
+
     // Whether block mode also applies to a wake word heard while the assistant responds (an
     // interruption). Off by default: those are only scored and reported until HA decides.
     var verifierInterrupt: Boolean
@@ -1030,6 +1052,7 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["verifier_mode"]?.jsonPrimitive?.contentOrNull?.let { if (it in VERIFIER_MODES) verifierMode = it }
         settings["verifier_threshold"]?.jsonPrimitive?.floatOrNull?.let { verifierThreshold = it }
         settings["verifier_model"]?.jsonPrimitive?.contentOrNull?.let { verifierModel = it }
+        settings["listen_always"]?.jsonPrimitive?.booleanOrNull?.let { listenAlways = it }
         settings["verifier_interrupt"]?.jsonPrimitive?.booleanOrNull?.let { verifierInterrupt = it }
         settings["near_miss_duck"]?.jsonPrimitive?.contentOrNull?.let { if (it in listOf("on", "off", "auto")) nearMissDuck = it }
         settings["volume_diagnostics"]?.jsonPrimitive?.booleanOrNull?.let { volumeDiagnostics = it }

@@ -80,9 +80,13 @@ class SatelliteCustomEventHandler(
     override fun onEventTriggered(event: Event) {
         var consumed = true
         when (event.eventName) {
+            // Client app: listening follows the app being on screen and "listen always".
+            "appInForeground", "listenAlways" -> satellite.muteMicrophone(config.wakeWordMuted)
+            // Client app: the talk button.
+            "talkButton" -> satellite.manualWake()
             "isMuted" -> {
                 try {
-                    satellite.muteMicrophone(event.newValue as Boolean)
+                    satellite.muteMicrophone(config.wakeWordMuted)
                 } catch (e: Exception) {
                     Timber.e("Error setting muted: ${e.message.toString()}")
                 }

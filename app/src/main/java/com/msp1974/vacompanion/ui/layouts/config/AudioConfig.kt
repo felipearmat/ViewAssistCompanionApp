@@ -61,6 +61,10 @@ fun audioConfig(vm: VAViewModel): ConfigSection {
                 get = { c.micGain }, set = { c.micGain = it }),
             ConfigItem.Toggle(MIC, "Muted", null, Icons.Default.MicOff,
                 key = "mute", get = { c.isMuted }, set = { c.isMuted = it }),
+            // Client app: listen also while the app is closed (with the notification shown).
+            if (!com.msp1974.vacompanion.BuildConfig.CLIENT_APP) null else
+            ConfigItem.Toggle(MIC, "Escutar sempre", "Ouvir a palavra também com o app fechado", Icons.Default.Mic,
+                key = "listen_always", get = { c.listenAlways }, set = { c.listenAlways = it }),
 
             volumeItem("Alarm volume", Icons.Default.Alarm, "alarm_volume",
                 AudioManager.STREAM_ALARM, get = { c.alarmVolume }, set = { c.alarmVolume = it }),
