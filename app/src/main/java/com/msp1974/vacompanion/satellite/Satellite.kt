@@ -2096,6 +2096,16 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             EVENT_LOCAL_WAKE_WORD_DISMISSED, VacaUdpBroadcast.EVENT_PIPELINE_COMPLETED ->
                 com.msp1974.vacompanion.utils.PlayerHost.duck(false, 1f)
             "playerState" -> sendPlayerStatus()
+            // A line from the music player page (or why the app reloaded it), kept by HA.
+            "playerLog" -> runCatching {
+                sendStatus(buildJsonObject {
+                    putJsonObject("player_log") {
+                        put("timestamp", isoNow())
+                        put("message", event.newValue as? String ?: "")
+                        put("state", com.msp1974.vacompanion.utils.PlayerHost.state.name.lowercase())
+                    }
+                })
+            }
             // Echo cancellation changed (HA, the settings screen or an output change): remember it
             // for the output in use, and reopen the microphone (idle only) so it applies now.
             "echoCancellationEnabled" -> {

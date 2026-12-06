@@ -157,6 +157,14 @@ The same code builds two apps (Gradle flavor dimension `uso`):
 - Build tasks carry the flavor: `assembleSateliteRelease`, `assembleClienteRelease`,
   `testSateliteDebugUnitTest`.
 
+## Music player page (`player_url`)
+
+- Sign of life (feature `player_alive`): a page that calls `window.VacaPlayer.vivo()` every minute and then
+  stays silent for 5 min is taken as frozen or stuck: the app resumes the WebView timers and reloads it
+  (with the usual back-off). Pages that never call it are not watched this way.
+- Log (feature `player_log`): page console lines starting with `[jarvis-spotify]`, and the reason for each
+  reload by the app, go to HA as status `player_log` `{timestamp, message, state}` (at most 30 per 10 min).
+
 ## Health
 
 - `capabilities` → `satellite_running`: whether the voice satellite itself runs (the app can be

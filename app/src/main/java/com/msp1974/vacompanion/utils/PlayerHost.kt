@@ -63,6 +63,38 @@ object PlayerHost {
         }
     }
 
+    // Sign of life: a page that calls window.VacaPlayer.vivo() (every minute) and then stops for
+    // ALIVE_TIMEOUT_MS is frozen or stuck, though nothing failed that the WebView would report.
+    private const val ALIVE_TIMEOUT_MS = 5 * 60_000L
+    private const val ALIVE_CHECK_MS = 60_000L
+    @Volatile private var lastAliveAt = 0L
+    @Volatile private var pageSendsAlive = false
+    private val aliveWatchdog = object : Runnable {
+        override fun run() {
+            if (url.isEmpty()) return
+            val silentMs = android.os.SystemClock.elapsedRealtime() - lastAliveAt
+            if (pageSendsAlive && state == State.READY && silentMs > ALIVE_TIMEOUT_MS) {
+                view?.resumeTimers()
+                pageSendsAlive = false
+                scheduleReload("no sign of life from the page for ${silentMs / 60_000} min")
+            }
+            main.postDelayed(this, ALIVE_CHECK_MS)
+        }
+    }
+
+    // Page log lines sent to HA (status player_log), at most this many per 10 min.
+    private const val LOG_MAX_PER_WINDOW = 30
+    private const val LOG_WINDOW_MS = 10 * 60_000L
+    private var logWindowStart = 0L
+    private var logSent = 0
+
+    private fun forwardLog(line: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - logWindowStart > LOG_WINDOW_MS) { logWindowStart = now; logSent = 0 }
+        if (++logSent > LOG_MAX_PER_WINDOW) return
+        config?.eventBroadcaster?.notifyEvent(Event("playerLog", "", line.take(300)))
+    }
+
     /** True while a player page is wanted: its WebView must keep running. */
     val isActive: Boolean get() = url.isNotEmpty() && state != State.OFF
 
@@ -111,6 +143,9 @@ object PlayerHost {
         val v = view ?: create(context).also { view = it }
         Timber.i("Player: loading ${safe(url)}")
         setState(State.LOADING, null)
+        pageSendsAlive = false
+        main.removeCallbacks(aliveWatchdog)
+        main.postDelayed(aliveWatchdog, ALIVE_CHECK_MS)
         // Another WebView may have paused the (process-wide) timers before a player existed.
         v.resumeTimers()
         v.onResume()
@@ -121,6 +156,7 @@ object PlayerHost {
 
     private fun destroy() {
         main.removeCallbacks(loadingWatchdog)
+        main.removeCallbacks(aliveWatchdog)
         view?.let {
             (it.parent as? android.view.ViewGroup)?.removeView(it)
             it.destroy()
@@ -130,6 +166,7 @@ object PlayerHost {
 
     private fun scheduleReload(reason: String) {
         setState(State.ERROR, reason)
+        forwardLog("app: $reason")
         main.removeCallbacks(reload)
         Timber.w("Player: $reason; reloading in ${retryMs / 1000} s")
         main.postDelayed(reload, retryMs)
@@ -221,6 +258,10 @@ object PlayerHost {
 
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
                 Timber.tag("WebConsole").i("player ${message.messageLevel()} ${safe(message.sourceId())}:${message.lineNumber()} ${message.message()}")
+                // The page's own lines ("[jarvis-spotify] ...") also go to HA, which keeps them
+                // longer than the phone's log does.
+                val text = message.message()
+                if (text.startsWith("[jarvis-spotify]")) main.post { forwardLog(text) }
                 return true
             }
         }
@@ -250,6 +291,13 @@ object PlayerHost {
     }
 
     private class Bridge {
+        /** Called by the page every minute while its script runs (see aliveWatchdog). */
+        @JavascriptInterface
+        fun vivo() {
+            lastAliveAt = android.os.SystemClock.elapsedRealtime()
+            pageSendsAlive = true
+        }
+
         @JavascriptInterface
         fun estado(json: String) {
             runCatching {
