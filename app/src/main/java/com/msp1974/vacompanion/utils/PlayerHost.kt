@@ -180,6 +180,22 @@ object PlayerHost {
         config?.eventBroadcaster?.notifyEvent(Event("playerState", "", new.name.lowercase()))
     }
 
+    /**
+     * Starts the page over in a fresh WebView now: asked by HA (action reload-player, e.g. when
+     * Spotify no longer knows the device) or by the page itself (VacaPlayer.recarregar).
+     */
+    fun reloadNow(reason: String) {
+        main.post {
+            if (url.isEmpty()) return@post
+            Timber.w("Player: reload now ($reason)")
+            forwardLog("app: reload ($reason)")
+            main.removeCallbacks(reload)
+            destroy()
+            retryMs = 5_000L
+            load()
+        }
+    }
+
     /** Now-playing card button: "play"/"pause", "next", "previous" -> the page's VacaPlayerCmd. */
     fun command(command: String) {
         val action = when (command) {
@@ -291,6 +307,12 @@ object PlayerHost {
     }
 
     private class Bridge {
+        /** The page gave up on its player (SDK error, off the air): start over in a fresh WebView. */
+        @JavascriptInterface
+        fun recarregar(motivo: String) {
+            reloadNow("page: ${motivo.take(100)}")
+        }
+
         /** Called by the page every minute while its script runs (see aliveWatchdog). */
         @JavascriptInterface
         fun vivo() {

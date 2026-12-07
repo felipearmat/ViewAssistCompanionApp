@@ -164,6 +164,8 @@ The same code builds two apps (Gradle flavor dimension `uso`):
   (with the usual back-off). Pages that never call it are not watched this way.
 - Log (feature `player_log`): page console lines starting with `[jarvis-spotify]`, and the reason for each
   reload by the app, go to HA as status `player_log` `{timestamp, message, state}` (at most 30 per 10 min).
+- Reload (feature `reload_player`): action `reload-player` (no payload) from HA, or `window.VacaPlayer.recarregar(motivo)`
+  from the page, starts the page over in a fresh WebView at once (no back-off); the reason goes to `player_log`.
 
 ## Health
 

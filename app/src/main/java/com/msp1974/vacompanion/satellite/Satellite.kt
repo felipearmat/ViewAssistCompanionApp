@@ -1257,6 +1257,8 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     com.msp1974.vacompanion.device.ManagedDevice.removeAccounts(context)
                 }
                 "wake" -> manualWake()
+                // HA found the music player page out of service (e.g. Spotify: device not found).
+                "reload-player" -> com.msp1974.vacompanion.utils.PlayerHost.reloadNow("asked by HA")
                 "alarm" -> if (payloadStr.isNotEmpty()) {
                     val payload = Json.parseToJsonElement(payloadStr).jsonObject
                     handleAlarmAction(payload["activate"]?.jsonPrimitive?.booleanOrNull ?: false)
