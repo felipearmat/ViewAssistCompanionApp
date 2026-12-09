@@ -48,6 +48,16 @@ class WyomingCapabilitiesBuilder @Inject constructor(private val deviceManager: 
                     put("error", s.error)
                 })
             }
+            // microWakeWord comparison as it last loaded (casa fork, MwwObserver).
+            com.msp1974.vacompanion.wakeword.microwakeword.MwwObserver.status.let { s ->
+                put("mww", buildJsonObject {
+                    put("mode", s.mode)
+                    put("word", s.word)
+                    put("verifier", s.verifier)
+                    put("loaded", s.loaded)
+                    put("error", s.error)
+                })
+            }
             putJsonArray("casa_features") { CASA_FEATURES.forEach { add(JsonPrimitive(it)) } }
             // A dedicated satellite whose app is device owner: HA can update it silently
             // (install_update) and release it (release_device_owner).
@@ -79,4 +89,5 @@ val CASA_FEATURES = listOf(
     "layer_volume_mode", "aec_delay_measure_v2", "test_snr", "alarm_volume_mode",
     "app_crash", "satellite_running", "request_audio_variants", "play_sound", "update_custom_files",
     "wake_word_verifier", "near_miss_duck", "verifier_status", "verifier_interrupt", "client_app", "player_alive", "player_log", "reload_player",
+    "mww_observe",
 )

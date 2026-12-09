@@ -429,6 +429,18 @@ class APPConfig @Inject constructor(val context: Context) {
         get() = this.sharedPrefs.getString("verifier_model", "") ?: ""
         set(value) { this.sharedPrefs.edit { putString("verifier_model", value.trim()) } }
 
+    // microWakeWord run next to openWakeWord only to compare them (casa fork, MwwObserver):
+    // "off" or "observe"; mwwWord and mwwVerifier name files in the custom microwakeword folder.
+    var mwwMode: String
+        get() = (this.sharedPrefs.getString("mww_mode", "off") ?: "off").takeIf { it in listOf("off", "observe") } ?: "off"
+        set(value) { this.sharedPrefs.edit { putString("mww_mode", value) } }
+    var mwwWord: String
+        get() = this.sharedPrefs.getString("mww_word", "") ?: ""
+        set(value) { this.sharedPrefs.edit { putString("mww_word", value.trim()) } }
+    var mwwVerifier: String
+        get() = this.sharedPrefs.getString("mww_verifier", "") ?: ""
+        set(value) { this.sharedPrefs.edit { putString("mww_verifier", value.trim()) } }
+
     // Wake word threshold while this device plays music (0-1; 0 = use the normal threshold).
     // Music lowers the score of a real wake word, so a lower bar can be set for when it plays;
     // it is never taken below MUSIC_THRESHOLD_FLOOR. Meant to be set by a calibration that
@@ -1055,6 +1067,9 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["listen_always"]?.jsonPrimitive?.booleanOrNull?.let { listenAlways = it }
         settings["verifier_interrupt"]?.jsonPrimitive?.booleanOrNull?.let { verifierInterrupt = it }
         settings["near_miss_duck"]?.jsonPrimitive?.contentOrNull?.let { if (it in listOf("on", "off", "auto")) nearMissDuck = it }
+        settings["mww_mode"]?.jsonPrimitive?.contentOrNull?.let { if (it in listOf("off", "observe")) mwwMode = it }
+        settings["mww_word"]?.jsonPrimitive?.contentOrNull?.let { mwwWord = it }
+        settings["mww_verifier"]?.jsonPrimitive?.contentOrNull?.let { mwwVerifier = it }
         settings["volume_diagnostics"]?.jsonPrimitive?.booleanOrNull?.let { volumeDiagnostics = it }
         settings["duck_attack_ms"]?.jsonPrimitive?.floatOrNull?.let { duckAttackMs = it.toInt() }
         settings["duck_release_ms"]?.jsonPrimitive?.floatOrNull?.let { duckReleaseMs = it.toInt() }

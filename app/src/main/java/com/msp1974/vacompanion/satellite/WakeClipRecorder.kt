@@ -34,7 +34,8 @@ class WakeClipRecorder(
         const val PRE_SECONDS = 3
         const val POST_SECONDS = 1
         const val OUTCOME_TIMEOUT_MS = 60_000L
-        private const val MAX_PENDING = 4
+        // Room for the microWakeWord comparison's short-lived clips next to the real ones (casa fork).
+        private const val MAX_PENDING = 6
     }
 
     private class Clip(
@@ -57,6 +58,9 @@ class WakeClipRecorder(
     private var ringPos = 0
     private var ringFilled = 0
     private val pending = LinkedHashMap<Long, Clip>()
+
+    /** Adds to a clip's detection just before it is sent (the microWakeWord comparison, casa fork). */
+    @Volatile var decorate: ((eventId: Long, detection: JsonObject) -> JsonObject)? = null
     private val lock = Any()
 
     /** Every frame the wake word engine processes. */
@@ -102,6 +106,11 @@ class WakeClipRecorder(
             }
             pending[eventId] = clip
         }
+    }
+
+    /** Forgets a clip that turned out not to be wanted. */
+    fun drop(eventId: Long) {
+        synchronized(lock) { pending.remove(eventId)?.timeout?.cancel() }
     }
 
     fun onTranscript(eventId: Long, text: String) = update(eventId) { it.transcript = text }
@@ -155,7 +164,7 @@ class WakeClipRecorder(
         val samples = clip.written
         val meta = buildJsonObject {
             put("event_id", clip.eventId)
-            put("detection", clip.detection)
+            put("detection", decorate?.let { d -> runCatching { d(clip.eventId, clip.detection) }.getOrNull() } ?: clip.detection)
             put("outcome", clip.outcome ?: "unknown")
             put("transcript", clip.transcript)
             put("response", clip.response)

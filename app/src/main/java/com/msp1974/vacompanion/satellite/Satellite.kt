@@ -142,6 +142,34 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     // Audio around each wake word detection, sent to HA with its outcome (wake_word_clips).
     private val wakeClips = WakeClipRecorder(scope, config.sampleRate) { meta, wav ->
         sendCustomEvent(WAKE_WORD_CLIP_EVENT_TYPE, meta, wav)
+    }.also { clips ->
+        // microWakeWord comparison (casa fork, MwwObserver): every clip says what mWW did around
+        // its detection, and a wake word only mWW heard gets a clip of its own ("mww_so").
+        val mww = com.msp1974.vacompanion.wakeword.microwakeword.MwwObserver
+        clips.decorate = { eventId, detection ->
+            mww.summary(eventId)?.let { summary ->
+                kotlinx.serialization.json.JsonObject(detection + ("mww" to summary))
+            } ?: detection
+        }
+        mww.onWordFired = { time ->
+            if (config.wakeWordClipsEnabled) {
+                clips.onDetected(time, buildJsonObject {
+                    put("event_id", time)
+                    put("timestamp", isoNow())
+                    put("wake_word", "microWakeWord")
+                    put("wake_word_id", "mww")
+                    put("music_playing", config.musicPlaying)
+                })
+            }
+        }
+        mww.onWordJudged = { time, peak, alone ->
+            if (alone) {
+                Timber.i("Wake word heard only by microWakeWord (peak $peak)")
+                clips.finish(time, "mww_so")
+            } else {
+                clips.drop(time)
+            }
+        }
     }
 
     private var soundEffectFinishTime: Long = 0

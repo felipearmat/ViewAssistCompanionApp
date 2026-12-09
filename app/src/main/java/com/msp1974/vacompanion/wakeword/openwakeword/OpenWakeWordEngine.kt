@@ -184,7 +184,17 @@ class OpenWakeWordEngine(
                     }
 
                     val detections = processAudio(audioDSP.shortArrayTo16BitPCMFloat(frame), frameTimestamp)
+                    // microWakeWord on the same audio, only observed (casa fork); it decides nothing.
+                    try {
+                        com.msp1974.vacompanion.wakeword.microwakeword.MwwObserver.feed(
+                            context, config.mwwMode, config.mwwWord, config.mwwVerifier, frame, frameTimestamp)
+                    } catch (e: Exception) {
+                        Timber.e(e, "mWW observer failed")
+                    }
                     for (detection in detections) {
+                        if (detection.detected) {
+                            com.msp1974.vacompanion.wakeword.microwakeword.MwwObserver.noteOpenWakeWord(frameTimestamp)
+                        }
                         val lastScore = lastScores[detection.wakeWordId] ?: 0f
                         if (detection.score > 0.1f || lastScore > 0.1f) {
                             if (detection.wakeWordId in wakeWords) {
