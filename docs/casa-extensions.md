@@ -143,6 +143,24 @@ from 0.25 up (near misses), whose score is only reported.
   loads soon after it arrives. Feature `verifier_status`.
 - Not checked: manual wakes, the wake word that stops a sounding alarm, and microWakeWord.
 
+## microWakeWord observed next to openWakeWord (feature `mww_observe`)
+
+Only to compare the two engines on real audio: microWakeWord never decides anything (the openWakeWord
+engine still detects, plays the wake sound and arbitrates).
+- Settings: `mww_mode` `off` (default) | `observe`; `mww_word` and `mww_verifier` name models in the
+  custom `microwakeword` folder (with or without `.tflite`/`.json`; each needs its `.json` with
+  `micro.probability_cutoff` and `micro.sliding_window_size`).
+- Features: the app's native micro frontend (same configuration as ESPHome's micro_wake_word), quantized
+  to int8 exactly as ESPHome does: `clamp((u * 256 + 333) / 666 - 128)`.
+- Every wake word clip's `detection` gains `mww`: `{palavra, verificador}`, each `{modelo, disparou, pico,
+  ms_desde_v3, corte, pontos}` around the openWakeWord detection (word: -1.0 s to +0.5 s; verifier:
+  -0.3 s to +0.09 s).
+- A word firing with no openWakeWord detection within 1 s gets its own clip, outcome `mww_so`.
+- `capabilities` → `mww`: `{mode, word, verifier, loaded, error}`. Any failure of the observer (an `Error`
+  from the native side included) turns it off until the app restarts (`mode` `failed`, `error` set); it
+  never takes the wake word engine down. Release builds keep the native frontend's JNI classes
+  (`microfeatures/consumer-rules.pro`).
+
 ## Client app (flavor `cliente`)
 
 The same code builds two apps (Gradle flavor dimension `uso`):
