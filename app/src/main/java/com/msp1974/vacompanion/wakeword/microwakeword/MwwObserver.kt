@@ -129,8 +129,23 @@ object MwwObserver {
         }
     }
 
+    // Set after the observer failed: it stays off until the app restarts, so a broken model or
+    // library can never take the wake word engine (or the app) down with it.
+    @Volatile private var failure: String? = null
+
+    /** The observer failed: it turns itself off and reports why (capabilities mww.error). */
+    fun fail(e: Throwable) {
+        Timber.e(e, "mWW observer failed, turned off until the app restarts")
+        failure = "${e.javaClass.simpleName}: ${e.message}".take(200)
+        synchronized(lock) {
+            runCatching { close() }
+            status = Status("failed", null, null, false, failure)
+        }
+    }
+
     /** Every frame the openWakeWord engine hears (16 kHz mono). */
     fun feed(context: Context, mode: String, wordName: String, verifierName: String, frame: ShortArray, timestamp: Long) {
+        if (failure != null) return
         synchronized(lock) {
             if (++framesSinceCheck >= CHECK_FRAMES) {
                 framesSinceCheck = 0
@@ -229,7 +244,7 @@ object MwwObserver {
             word = wordFile?.let { Model(it, it.nameWithoutExtension) }
             verifier = verifierFile?.let { Model(it, it.nameWithoutExtension) }
             Timber.i("mWW observer loaded: ${word?.name}, ${verifier?.name}")
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Timber.e(e, "Unable to load the mWW observer")
             error = "${e.javaClass.simpleName}: ${e.message}".take(200)
             close()

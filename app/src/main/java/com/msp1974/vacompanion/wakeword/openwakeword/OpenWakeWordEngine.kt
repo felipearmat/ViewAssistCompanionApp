@@ -188,8 +188,9 @@ class OpenWakeWordEngine(
                     try {
                         com.msp1974.vacompanion.wakeword.microwakeword.MwwObserver.feed(
                             context, config.mwwMode, config.mwwWord, config.mwwVerifier, frame, frameTimestamp)
-                    } catch (e: Exception) {
-                        Timber.e(e, "mWW observer failed")
+                    } catch (e: Throwable) {
+                        // Anything the observer throws (also an Error from its native side) only turns it off.
+                        com.msp1974.vacompanion.wakeword.microwakeword.MwwObserver.fail(e)
                     }
                     for (detection in detections) {
                         if (detection.detected) {
