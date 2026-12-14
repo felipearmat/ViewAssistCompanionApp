@@ -89,5 +89,5 @@ val CASA_FEATURES = listOf(
     "layer_volume_mode", "aec_delay_measure_v2", "test_snr", "alarm_volume_mode",
     "app_crash", "satellite_running", "request_audio_variants", "play_sound", "update_custom_files",
     "wake_word_verifier", "near_miss_duck", "verifier_status", "verifier_interrupt", "client_app", "player_alive", "player_log", "reload_player",
-    "mww_observe", "mww_vote", "wake_word_preroll",
+    "mww_observe", "mww_vote", "wake_word_preroll", "wake_word_verdict",
 )

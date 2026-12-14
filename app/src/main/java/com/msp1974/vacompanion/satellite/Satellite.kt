@@ -61,10 +61,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.floatOrNull
@@ -702,9 +705,35 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
         // The verifier turned it down: no sound, no listening, and no arbitration, so a false wake
         // here can't win over a real one elsewhere. HA is told, and the clip kept for training.
-        if (verifierDecision(detection) == "blocked") {
+        // In vote mode, microWakeWord may still rescue it within mww_espera_ms (casa fork).
+        var decision = verifierDecision(detection)
+        if (decision == "blocked" && config.mwwMode == "vote" && config.mwwWaitMs > 0) {
+            arbitratingWakeWord = true
+            val until = System.currentTimeMillis() + config.mwwWaitMs
+            while (decision == "blocked" && System.currentTimeMillis() < until) {
+                delay(MWW_VOTE_POLL_MS)
+                decision = verifierDecision(detection)
+            }
+            arbitratingWakeWord = false
+        }
+        if (decision == "blocked") {
+            prerollVerdicts.remove(detection.timestamp)
             reportBlockedWakeWord(detection)
             return
+        }
+        // HA's vote on the preroll (casa fork): no verdict in time = answer; refused = blocked.
+        if (config.prerollWait && detection.wakeWordId != "manual_wake") {
+            val pending = prerollVerdicts[detection.timestamp]
+            if (pending != null) {
+                arbitratingWakeWord = true
+                val approved = withTimeoutOrNull(config.prerollMaxWaitMs.toLong()) { pending.await() }
+                arbitratingWakeWord = false
+                prerollVerdicts.remove(detection.timestamp)
+                if (approved == false) {
+                    reportBlockedWakeWord(detection, by = "ha")
+                    return
+                }
+            }
         }
         arbitratingWakeWord = true
 
@@ -886,10 +915,20 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     /** Peak of the microWakeWord word model in the 2 s up to the detection (vote mode). */
     private fun mwwPeakBefore(detection: WakeWordEngineProvider.WakeWordDetection): Float? =
-        com.msp1974.vacompanion.wakeword.microwakeword.MwwObserver.wordPeak(detection.timestamp - MWW_VOTE_WINDOW_MS, detection.timestamp)
+        com.msp1974.vacompanion.wakeword.microwakeword.MwwObserver.wordPeak(
+            detection.timestamp - MWW_VOTE_WINDOW_MS, detection.timestamp + config.mwwWaitMs)
+
+    // HA's verdicts on prerolls, by detection timestamp (preroll_wait).
+    private val prerollVerdicts = java.util.concurrent.ConcurrentHashMap<Long, CompletableDeferred<Boolean>>()
 
     private fun sendPreroll(detection: WakeWordEngineProvider.WakeWordDetection) {
         val wav = wakeClips.preroll() ?: return
+        if (config.prerollWait) {
+            // Old verdicts that never came are dropped, so the map stays small.
+            val stale = System.currentTimeMillis() - 60_000
+            prerollVerdicts.keys.removeAll { it < stale }
+            prerollVerdicts[detection.timestamp] = CompletableDeferred()
+        }
         runCatching {
             sendCustomEvent(WAKE_WORD_PREROLL_EVENT_TYPE, buildJsonObject {
                 detectionJson(detection, null).forEach { (k, v) -> put(k, v) }
@@ -927,7 +966,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         return !blocked
     }
 
-    private fun reportBlockedWakeWord(detection: WakeWordEngineProvider.WakeWordDetection) {
+    private fun reportBlockedWakeWord(detection: WakeWordEngineProvider.WakeWordDetection, by: String = "verifier") {
         val level = MicLevelMonitor.calibrated(
             microphone.level.peakDbfs(MicLevelMonitor.WAKE_WORD_WINDOW_MS), config.wakeLevelOffsetDb + config.levelOffsetDb
         )
@@ -946,12 +985,14 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     put("model", detection.verifier?.model)
                     put("music_playing", config.musicPlaying)
                     level?.let { put("level", it) }
+                    put("blocked_by", by)
+                    if (config.mwwMode == "vote") put("mww_peak", mwwPeakBefore(detection)?.let { Math.round(it * 1000) / 1000.0 })
                 })
             })
         }.onFailure { Timber.e(it, "Unable to send blocked wake word status") }
         if (config.wakeWordClipsEnabled) {
             wakeClips.onDetected(detection.timestamp, detectionJson(detection, level))
-            wakeClips.finish(detection.timestamp, "verifier_blocked")
+            wakeClips.finish(detection.timestamp, if (by == "ha") "ha_blocked" else "verifier_blocked")
         }
     }
 
@@ -1266,6 +1307,14 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 }
                 // {"seconds": N}: for the next N s (at most NO_BARGE_IN_MAX_SECONDS; 0 ends it now)
                 // a wake word heard while the assistant speaks doesn't cut the reply.
+                // {"event_id": N, "approved": bool}: HA's verdict on a preroll (preroll_wait, casa fork).
+                "wake_word_verdict" -> {
+                    val obj = if (payloadStr.isNotEmpty()) Json.parseToJsonElement(payloadStr).jsonObject else null
+                    val id = obj?.get("event_id")?.jsonPrimitive?.longOrNull
+                    val approved = obj?.get("approved")?.jsonPrimitive?.booleanOrNull
+                    if (id != null && approved != null) prerollVerdicts[id]?.complete(approved)
+                    Timber.i("Wake word verdict from HA: $id approved=$approved")
+                }
                 "no_barge_in" -> {
                     val seconds = if (payloadStr.isNotEmpty())
                         Json.parseToJsonElement(payloadStr).jsonObject["seconds"]?.jsonPrimitive?.intOrNull ?: 0
@@ -2243,6 +2292,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         const val WAKE_WORD_PREROLL_EVENT_TYPE = "wake_word_preroll"
         // Vote mode: how far back the microWakeWord peak may be to rescue a detection.
         const val MWW_VOTE_WINDOW_MS = 2_000L
+        const val MWW_VOTE_POLL_MS = 50L
         const val REQUEST_AUDIO_EVENT_TYPE = "request_audio"
         // How late a Bluetooth speaker plays (A2DP buffering): wait this long after the reply
         // ends before listening again in a continued conversation.

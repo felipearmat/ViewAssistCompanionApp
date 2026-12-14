@@ -444,6 +444,19 @@ class APPConfig @Inject constructor(val context: Context) {
         set(value) { this.sharedPrefs.edit { putFloat("mww_resgate", value.coerceIn(0f, 1f)) } }
     // Send HA the 3 s before each wake word at the moment it is detected (wake_word_preroll), so
     // HA can vote before the wake sound. Off by default.
+    // Vote: how long a detection the verifier turned down waits for a microWakeWord rescue (it
+    // often fires a little after openWakeWord). Detections the verifier passes never wait.
+    var mwwWaitMs: Int
+        get() = this.sharedPrefs.getInt("mww_espera_ms", 400).coerceIn(0, 1500)
+        set(value) { this.sharedPrefs.edit { putInt("mww_espera_ms", value.coerceIn(0, 1500)) } }
+    // With preroll_send: the wake sound waits for HA's verdict on the preroll (action
+    // wake_word_verdict) up to preroll_max_wait_ms; no verdict = answer, refused = blocked.
+    var prerollWait: Boolean
+        get() = this.sharedPrefs.getBoolean("preroll_wait", false)
+        set(value) { this.sharedPrefs.edit { putBoolean("preroll_wait", value) } }
+    var prerollMaxWaitMs: Int
+        get() = this.sharedPrefs.getInt("preroll_max_wait_ms", 1500).coerceIn(0, 3000)
+        set(value) { this.sharedPrefs.edit { putInt("preroll_max_wait_ms", value.coerceIn(0, 3000)) } }
     var prerollSend: Boolean
         get() = this.sharedPrefs.getBoolean("preroll_send", false)
         set(value) { this.sharedPrefs.edit { putBoolean("preroll_send", value) } }
@@ -1080,6 +1093,9 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["mww_mode"]?.jsonPrimitive?.contentOrNull?.let { if (it in MWW_MODES) mwwMode = it }
         settings["mww_resgate"]?.jsonPrimitive?.floatOrNull?.let { mwwRescue = it }
         settings["preroll_send"]?.jsonPrimitive?.booleanOrNull?.let { prerollSend = it }
+        settings["mww_espera_ms"]?.jsonPrimitive?.floatOrNull?.let { mwwWaitMs = it.toInt() }
+        settings["preroll_wait"]?.jsonPrimitive?.booleanOrNull?.let { prerollWait = it }
+        settings["preroll_max_wait_ms"]?.jsonPrimitive?.floatOrNull?.let { prerollMaxWaitMs = it.toInt() }
         settings["mww_word"]?.jsonPrimitive?.contentOrNull?.let { mwwWord = it }
         settings["mww_verifier"]?.jsonPrimitive?.contentOrNull?.let { mwwVerifier = it }
         settings["volume_diagnostics"]?.jsonPrimitive?.booleanOrNull?.let { volumeDiagnostics = it }
