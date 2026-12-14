@@ -108,6 +108,16 @@ class WakeClipRecorder(
         }
     }
 
+    /** WAV of the audio held now (up to [PRE_SECONDS] before this moment), or null when there is none. */
+    fun preroll(): ByteArray? {
+        val audio = synchronized(lock) {
+            if (ringFilled == 0) return null
+            val start = (ringPos - ringFilled + preSamples) % preSamples
+            ShortArray(ringFilled) { i -> ring[(start + i) % preSamples] }
+        }
+        return toWav(audio, audio.size)
+    }
+
     /** Forgets a clip that turned out not to be wanted. */
     fun drop(eventId: Long) {
         synchronized(lock) { pending.remove(eventId)?.timeout?.cancel() }

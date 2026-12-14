@@ -201,6 +201,14 @@ object MwwObserver {
         runCatching { onWordJudged?.invoke(time, peak, alone) }.onFailure { Timber.e(it, "mWW judged callback failed") }
     }
 
+    /** Highest sliding average of the wake word model between [from] and [to]; null when it isn't loaded or has no points. */
+    fun wordPeak(from: Long, to: Long): Float? {
+        synchronized(lock) {
+            if (word == null) return null
+            return wordHistory.filter { it.time in from..to }.maxOfOrNull { it.avg }
+        }
+    }
+
     /** {palavra: {disparou, pico, ms_desde_v3}, verificador: {...}} around an openWakeWord detection at [timestamp]. */
     fun summary(timestamp: Long): JsonObject? {
         synchronized(lock) {
@@ -226,7 +234,7 @@ object MwwObserver {
     }
 
     private fun reload(context: Context, mode: String, wordName: String, verifierName: String) {
-        if (mode != "observe") {
+        if (mode != "observe" && mode != "vote") {
             if (key != null) close()
             status = Status(mode, null, null, false, null)
             return

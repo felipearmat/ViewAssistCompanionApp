@@ -432,11 +432,21 @@ class APPConfig @Inject constructor(val context: Context) {
     // microWakeWord run next to openWakeWord only to compare them (casa fork, MwwObserver):
     // "off" or "observe"; mwwWord and mwwVerifier name files in the custom microwakeword folder.
     var mwwMode: String
-        get() = (this.sharedPrefs.getString("mww_mode", "off") ?: "off").takeIf { it in listOf("off", "observe") } ?: "off"
+        get() = (this.sharedPrefs.getString("mww_mode", "off") ?: "off").takeIf { it in MWW_MODES } ?: "off"
         set(value) { this.sharedPrefs.edit { putString("mww_mode", value) } }
     var mwwWord: String
         get() = this.sharedPrefs.getString("mww_word", "") ?: ""
         set(value) { this.sharedPrefs.edit { putString("mww_word", value.trim()) } }
+    // "vote" (block mode only): a detection the verifier turns down is still answered when the
+    // microWakeWord word model peaked at mwwRescue or more in the last 2 s (both must say no).
+    var mwwRescue: Float
+        get() = this.sharedPrefs.getFloat("mww_resgate", 0.5f).coerceIn(0f, 1f)
+        set(value) { this.sharedPrefs.edit { putFloat("mww_resgate", value.coerceIn(0f, 1f)) } }
+    // Send HA the 3 s before each wake word at the moment it is detected (wake_word_preroll), so
+    // HA can vote before the wake sound. Off by default.
+    var prerollSend: Boolean
+        get() = this.sharedPrefs.getBoolean("preroll_send", false)
+        set(value) { this.sharedPrefs.edit { putBoolean("preroll_send", value) } }
     var mwwVerifier: String
         get() = this.sharedPrefs.getString("mww_verifier", "") ?: ""
         set(value) { this.sharedPrefs.edit { putString("mww_verifier", value.trim()) } }
@@ -1067,7 +1077,9 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["listen_always"]?.jsonPrimitive?.booleanOrNull?.let { listenAlways = it }
         settings["verifier_interrupt"]?.jsonPrimitive?.booleanOrNull?.let { verifierInterrupt = it }
         settings["near_miss_duck"]?.jsonPrimitive?.contentOrNull?.let { if (it in listOf("on", "off", "auto")) nearMissDuck = it }
-        settings["mww_mode"]?.jsonPrimitive?.contentOrNull?.let { if (it in listOf("off", "observe")) mwwMode = it }
+        settings["mww_mode"]?.jsonPrimitive?.contentOrNull?.let { if (it in MWW_MODES) mwwMode = it }
+        settings["mww_resgate"]?.jsonPrimitive?.floatOrNull?.let { mwwRescue = it }
+        settings["preroll_send"]?.jsonPrimitive?.booleanOrNull?.let { prerollSend = it }
         settings["mww_word"]?.jsonPrimitive?.contentOrNull?.let { mwwWord = it }
         settings["mww_verifier"]?.jsonPrimitive?.contentOrNull?.let { mwwVerifier = it }
         settings["volume_diagnostics"]?.jsonPrimitive?.booleanOrNull?.let { volumeDiagnostics = it }
@@ -1166,6 +1178,7 @@ class APPConfig @Inject constructor(val context: Context) {
         /** The music threshold is never taken below this, to keep false wakes from the music down. */
         const val MUSIC_THRESHOLD_FLOOR = 0.3f
         val VERIFIER_MODES = listOf("off", "observe", "block")
+        val MWW_MODES = listOf("off", "observe", "vote")
         const val NAME = "VACA"
         const val SERVER_PORT = 10800
         const val DEFAULT_HA_HTTP_PORT = 8123

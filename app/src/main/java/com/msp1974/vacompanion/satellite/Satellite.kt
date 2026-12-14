@@ -697,6 +697,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
         if (arbitratingWakeWord) return
 
+        // The audio before the wake word, at once (casa fork), so HA can vote before the wake sound.
+        if (config.prerollSend && detection.wakeWordId != "manual_wake") sendPreroll(detection)
+
         // The verifier turned it down: no sound, no listening, and no arbitration, so a false wake
         // here can't win over a real one elsewhere. HA is told, and the clip kept for training.
         if (verifierDecision(detection) == "blocked") {
@@ -872,7 +875,27 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         if (mode == "off") return "off"
         val score = detection.verifier?.score ?: return "no_model"
         if (detection.score < config.effectiveWakeWordThreshold) return "near_miss"
-        return if (mode == "block" && score < config.verifierThreshold) "blocked" else "pass"
+        if (mode != "block" || score >= config.verifierThreshold) return "pass"
+        // Vote: the verifier says no; microWakeWord can still rescue it (both must say no).
+        if (config.mwwMode == "vote") {
+            val peak = mwwPeakBefore(detection)
+            if (peak != null && peak >= config.mwwRescue) return "rescued"
+        }
+        return "blocked"
+    }
+
+    /** Peak of the microWakeWord word model in the 2 s up to the detection (vote mode). */
+    private fun mwwPeakBefore(detection: WakeWordEngineProvider.WakeWordDetection): Float? =
+        com.msp1974.vacompanion.wakeword.microwakeword.MwwObserver.wordPeak(detection.timestamp - MWW_VOTE_WINDOW_MS, detection.timestamp)
+
+    private fun sendPreroll(detection: WakeWordEngineProvider.WakeWordDetection) {
+        val wav = wakeClips.preroll() ?: return
+        runCatching {
+            sendCustomEvent(WAKE_WORD_PREROLL_EVENT_TYPE, buildJsonObject {
+                detectionJson(detection, null).forEach { (k, v) -> put(k, v) }
+                put("sample_rate", config.sampleRate)
+            }, wav)
+        }.onFailure { Timber.e(it, "Unable to send the wake word preroll") }
     }
 
     private fun verifierJson(detection: WakeWordEngineProvider.WakeWordDetection) = buildJsonObject {
@@ -882,6 +905,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         put("decision", verifierDecision(detection))
         put("ms", detection.verifier?.ms?.let { Math.round(it * 10) / 10.0 })
         put("model", detection.verifier?.model)
+        if (config.mwwMode == "vote") put("mww_peak", mwwPeakBefore(detection)?.let { Math.round(it * 1000) / 1000.0 })
     }
 
     /**
@@ -2216,6 +2240,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     companion object {
         const val WAKE_WORD_CLIP_EVENT_TYPE = "wake_word_clip"
+        const val WAKE_WORD_PREROLL_EVENT_TYPE = "wake_word_preroll"
+        // Vote mode: how far back the microWakeWord peak may be to rescue a detection.
+        const val MWW_VOTE_WINDOW_MS = 2_000L
         const val REQUEST_AUDIO_EVENT_TYPE = "request_audio"
         // How late a Bluetooth speaker plays (A2DP buffering): wait this long after the reply
         // ends before listening again in a continued conversation.
