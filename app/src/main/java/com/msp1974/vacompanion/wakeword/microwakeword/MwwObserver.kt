@@ -243,7 +243,11 @@ object MwwObserver {
         val wordFile = file(dir, wordName)
         val verifierFile = file(dir, verifierName)
         val newKey = listOf(wordFile, verifierFile).joinToString("|") { f -> f?.let { "${it.path}:${it.lastModified()}:${it.length()}" } ?: "-" }
-        if (newKey == key) return
+        if (newKey == key) {
+            // Same models, but observe <-> vote: only the reported mode changes.
+            if (status.mode != mode) status = status.copy(mode = mode)
+            return
+        }
         close()
         key = newKey
         var error: String? = if (wordFile == null && verifierFile == null) "no_model" else null

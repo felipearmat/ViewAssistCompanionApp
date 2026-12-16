@@ -156,6 +156,11 @@ engine still detects, plays the wake sound and arbitrates).
   ms_desde_v3, corte, pontos}` around the openWakeWord detection (word: -1.0 s to +0.5 s; verifier:
   -0.3 s to +0.09 s).
 - A word firing with no openWakeWord detection within 1 s gets its own clip, outcome `mww_so`.
+- Every wake word clip carries `bipe`: `{tocou, ms_desde_deteccao}`: whether the wake sound was started
+  for that detection (also for a near miss the arbiter later handed to this device) and how many ms after
+  the detection; `tocou` false and `ms_desde_deteccao` null when no sound played (blocked, near miss,
+  `mww_so`, or wake sound `none`).
+- `capabilities` → `mww.mode` follows `mww_mode` at once, also when only the mode changes (same models).
 - `capabilities` → `mww`: `{mode, word, verifier, loaded, error}`. Any failure of the observer (an `Error`
   from the native side included) turns it off until the app restarts (`mode` `failed`, `error` set); it
   never takes the wake word engine down. Release builds keep the native frontend's JNI classes

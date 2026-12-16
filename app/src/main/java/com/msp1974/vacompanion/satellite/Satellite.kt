@@ -756,7 +756,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             }
             com.msp1974.vacompanion.audio.RequestAudio.start(detection.timestamp, requestAudioInfo())
             buffer = DetectionBuffer(microphone.audio, scope).also { detectionBuffer = it }
-            playWakeWordDetectionSound()
+            if (playWakeWordDetectionSound()) wakeClips.onBeep(detection.timestamp, System.currentTimeMillis() - detection.timestamp)
 
             val won = VacaUdpBroadcast.instance?.arbitrateWakeWord(
                 detection.score,
@@ -796,7 +796,9 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         }
     }
 
-    suspend fun playWakeWordDetectionSound() {
+    /** Plays the wake sound; true when it was started (casa fork: the clip notes it). */
+    suspend fun playWakeWordDetectionSound(): Boolean {
+        var played = false
         if (config.wakeWordSound != "none") {
             try {
                 val soundUri = currentWakeWordSoundUri ?: resolveWakeSoundUri(config.wakeWordSound)
@@ -812,6 +814,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                         }
                     }
                     mediaManager.soundPlayer.play(soundUri)
+                    played = true
                 }
 
                 Timber.i("Started wake word sound")
@@ -828,6 +831,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                 Timber.e("Error playing wake word sound: ${e.message.toString()}")
             }
         }
+        return played
     }
 
     private fun resolveWakeSoundUri(id: String): android.net.Uri? {
@@ -1062,7 +1066,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         sendWakeWordDetectionStatus(detection, level, answered = true)
         config.eventBroadcaster.notifyEvent(Event(EVENT_LOCAL_WAKE_WORD_DETECTED, "", ""))
         indicate(AssistIndicator.State.LISTENING)
-        playWakeWordDetectionSound()
+        if (playWakeWordDetectionSound()) wakeClips.onBeep(detection.timestamp, System.currentTimeMillis() - detection.timestamp)
         if (config.screenOnWakeWord) {
             config.screenOn = true
             config.screenSaver = false

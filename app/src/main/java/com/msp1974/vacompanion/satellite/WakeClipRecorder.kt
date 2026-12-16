@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -49,6 +50,8 @@ class WakeClipRecorder(
         var transcript: String = ""
         var response: String = ""
         var error: String = ""
+        // ms from the detection to the wake sound; null = no sound played (casa fork).
+        var beepMs: Long? = null
         var timeout: Job? = null
     }
 
@@ -129,6 +132,9 @@ class WakeClipRecorder(
 
     fun onError(eventId: Long, text: String) = update(eventId) { it.error = text }
 
+    /** The wake sound played for this detection, [ms] after it (casa fork). */
+    fun onBeep(eventId: Long, ms: Long) = update(eventId) { if (it.beepMs == null) it.beepMs = ms }
+
     /**
      * The detection's outcome is known; the clip is sent once its audio is complete, or at once
      * when [force]d (the audio after the detection may then be short).
@@ -179,6 +185,10 @@ class WakeClipRecorder(
             put("transcript", clip.transcript)
             put("response", clip.response)
             put("error", clip.error)
+            putJsonObject("bipe") {
+                put("tocou", clip.beepMs != null)
+                put("ms_desde_deteccao", clip.beepMs)
+            }
             put("sample_rate", sampleRate)
             put("pre_seconds", preSamplesOf(clip).toFloat() / sampleRate)
             put("duration", samples.toFloat() / sampleRate)
