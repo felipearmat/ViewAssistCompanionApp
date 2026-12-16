@@ -161,6 +161,19 @@ engine still detects, plays the wake sound and arbitrates).
   the detection; `tocou` false and `ms_desde_deteccao` null when no sound played (blocked, near miss,
   `mww_so`, or wake sound `none`).
 - `capabilities` → `mww.mode` follows `mww_mode` at once, also when only the mode changes (same models).
+- `mww_sozinho` (default off), `mww_sozinho_corte` (0.97), `mww_sozinho_verificador` (default off): a word
+  firing judged `mww_so` (no openWakeWord detection within 1 s) whose peak reached the cutoff wakes as a
+  detection of its own (`wake_word_id` `mww`, `verifier.decision` `mww_sozinho`), with the mWW verifier
+  model also required to fire (-0.3 s to +0.5 s) when `mww_sozinho_verificador` is on. It then goes on
+  as any detection: preroll, HA's verdict, wake sound, arbitration. Not while responding, sounding an
+  alarm or recording the room (it stays an `mww_so` clip).
+
+## Verifier threshold with music and HA's rescue (casa fork)
+- `verifier_threshold_music`: the verifier threshold while music plays; negative or null = `verifier_threshold`
+  (default). The `threshold` reported in `verifier` and `wake_word_blocked` is the one in force.
+- `preroll_resgate` (default off, needs `preroll_send` and `preroll_wait`): a detection the verifier or the
+  vote turned down still waits for HA's verdict (up to `preroll_max_wait_ms`); approved = it goes on with
+  the wake sound, `verifier.decision` `rescued_ha`; refused or no verdict in time = `verifier_blocked`.
 - `capabilities` → `mww`: `{mode, word, verifier, loaded, error}`. Any failure of the observer (an `Error`
   from the native side included) turns it off until the app restarts (`mode` `failed`, `error` set); it
   never takes the wake word engine down. Release builds keep the native frontend's JNI classes

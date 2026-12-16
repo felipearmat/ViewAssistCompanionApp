@@ -209,6 +209,14 @@ object MwwObserver {
         }
     }
 
+    /** Whether the mWW verifier model fired between [from] and [to]; null when it isn't loaded. */
+    fun verifierFired(from: Long, to: Long): Boolean? {
+        synchronized(lock) {
+            if (verifier == null) return null
+            return verifierHistory.any { it.fired && it.time in from..to }
+        }
+    }
+
     /** {palavra: {disparou, pico, ms_desde_v3}, verificador: {...}} around an openWakeWord detection at [timestamp]. */
     fun summary(timestamp: Long): JsonObject? {
         synchronized(lock) {

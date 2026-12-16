@@ -390,6 +390,13 @@ class APPConfig @Inject constructor(val context: Context) {
     var verifierThreshold: Float
         get() = this.sharedPrefs.getFloat("verifier_threshold", 0.5f).coerceIn(0f, 1f)
         set(value) { this.sharedPrefs.edit { putFloat("verifier_threshold", value.coerceIn(0f, 1f)) } }
+    // Verifier threshold while music plays (casa fork); negative = not set, verifierThreshold is used.
+    var verifierThresholdMusic: Float
+        get() = this.sharedPrefs.getFloat("verifier_threshold_music", -1f).coerceIn(-1f, 1f)
+        set(value) { this.sharedPrefs.edit { putFloat("verifier_threshold_music", value.coerceIn(-1f, 1f)) } }
+    /** The verifier threshold in force now: the music one while music plays, when it is set. */
+    val verifierThresholdNow: Float
+        get() = verifierThresholdMusic.takeIf { musicPlaying && it >= 0f } ?: verifierThreshold
     // Client app only: listen for the wake word also while the app is not on screen (the
     // foreground service notification stays). Off: it listens only while the app is open.
     var listenAlways: Boolean
@@ -460,6 +467,23 @@ class APPConfig @Inject constructor(val context: Context) {
     var prerollSend: Boolean
         get() = this.sharedPrefs.getBoolean("preroll_send", false)
         set(value) { this.sharedPrefs.edit { putBoolean("preroll_send", value) } }
+    // With preroll_wait: a detection the verifier (or the vote) turned down still waits for HA's
+    // verdict, and plays the wake sound if HA approves it (verifier decision "rescued_ha"). Off by default.
+    var prerollRescue: Boolean
+        get() = this.sharedPrefs.getBoolean("preroll_resgate", false)
+        set(value) { this.sharedPrefs.edit { putBoolean("preroll_resgate", value) } }
+    // microWakeWord wakes on its own when openWakeWord didn't fire and the word model peaked at
+    // mwwSoloCutoff or more (judged 1 s after it fired); mwwSoloVerifier also asks the mWW verifier
+    // model to have fired. It then goes on as any detection (preroll, HA's verdict). Off by default.
+    var mwwSolo: Boolean
+        get() = this.sharedPrefs.getBoolean("mww_sozinho", false)
+        set(value) { this.sharedPrefs.edit { putBoolean("mww_sozinho", value) } }
+    var mwwSoloCutoff: Float
+        get() = this.sharedPrefs.getFloat("mww_sozinho_corte", 0.97f).coerceIn(0f, 1f)
+        set(value) { this.sharedPrefs.edit { putFloat("mww_sozinho_corte", value.coerceIn(0f, 1f)) } }
+    var mwwSoloVerifier: Boolean
+        get() = this.sharedPrefs.getBoolean("mww_sozinho_verificador", false)
+        set(value) { this.sharedPrefs.edit { putBoolean("mww_sozinho_verificador", value) } }
     var mwwVerifier: String
         get() = this.sharedPrefs.getString("mww_verifier", "") ?: ""
         set(value) { this.sharedPrefs.edit { putString("mww_verifier", value.trim()) } }
@@ -1093,6 +1117,12 @@ class APPConfig @Inject constructor(val context: Context) {
         settings["mww_mode"]?.jsonPrimitive?.contentOrNull?.let { if (it in MWW_MODES) mwwMode = it }
         settings["mww_resgate"]?.jsonPrimitive?.floatOrNull?.let { mwwRescue = it }
         settings["preroll_send"]?.jsonPrimitive?.booleanOrNull?.let { prerollSend = it }
+        settings["preroll_resgate"]?.jsonPrimitive?.booleanOrNull?.let { prerollRescue = it }
+        settings["mww_sozinho"]?.jsonPrimitive?.booleanOrNull?.let { mwwSolo = it }
+        settings["mww_sozinho_corte"]?.jsonPrimitive?.floatOrNull?.let { mwwSoloCutoff = it }
+        settings["mww_sozinho_verificador"]?.jsonPrimitive?.booleanOrNull?.let { mwwSoloVerifier = it }
+        // A number sets it; null (or a negative number) goes back to verifier_threshold.
+        settings["verifier_threshold_music"]?.jsonPrimitive?.let { verifierThresholdMusic = it.floatOrNull ?: -1f }
         settings["mww_espera_ms"]?.jsonPrimitive?.floatOrNull?.let { mwwWaitMs = it.toInt() }
         settings["preroll_wait"]?.jsonPrimitive?.booleanOrNull?.let { prerollWait = it }
         settings["preroll_max_wait_ms"]?.jsonPrimitive?.floatOrNull?.let { prerollMaxWaitMs = it.toInt() }

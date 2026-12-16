@@ -166,7 +166,12 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             }
         }
         mww.onWordJudged = { time, peak, alone ->
-            if (alone) {
+            if (alone && mwwSoloWakes(time, peak)) {
+                // mww_sozinho (casa fork): it wakes as a detection of its own, which keeps its own clip.
+                Timber.i("Wake word heard only by microWakeWord (peak $peak): waking (mww_sozinho)")
+                clips.drop(time)
+                scope.launch { handleMwwSoloWake(time, peak) }
+            } else if (alone) {
                 Timber.i("Wake word heard only by microWakeWord (peak $peak)")
                 clips.finish(time, "mww_so")
             } else {
@@ -716,6 +721,22 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
             }
             arbitratingWakeWord = false
         }
+        // preroll_resgate (casa fork): HA may still approve what the verifier turned down.
+        if (decision == "blocked" && config.prerollRescue && config.prerollWait) {
+            val pending = prerollVerdicts[detection.timestamp]
+            if (pending != null) {
+                arbitratingWakeWord = true
+                val approved = withTimeoutOrNull(config.prerollMaxWaitMs.toLong()) { pending.await() }
+                arbitratingWakeWord = false
+                prerollVerdicts.remove(detection.timestamp)
+                if (approved == true) {
+                    Timber.i("Wake word turned down by the verifier, rescued by HA's verdict")
+                    rescuedByHa.add(detection.timestamp)
+                    while (rescuedByHa.size > 20) rescuedByHa.remove(rescuedByHa.first())
+                    decision = "rescued_ha"
+                }
+            }
+        }
         if (decision == "blocked") {
             prerollVerdicts.remove(detection.timestamp)
             reportBlockedWakeWord(detection)
@@ -904,11 +925,13 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
      * reported). Only "blocked" stops a detection, and only in block mode.
      */
     private fun verifierDecision(detection: WakeWordEngineProvider.WakeWordDetection): String {
+        if (detection.wakeWordId == MWW_SOLO_ID) return "mww_sozinho"
+        if (detection.timestamp in rescuedByHa) return "rescued_ha"
         val mode = config.verifierMode
         if (mode == "off") return "off"
         val score = detection.verifier?.score ?: return "no_model"
         if (detection.score < config.effectiveWakeWordThreshold) return "near_miss"
-        if (mode != "block" || score >= config.verifierThreshold) return "pass"
+        if (mode != "block" || score >= config.verifierThresholdNow) return "pass"
         // Vote: the verifier says no; microWakeWord can still rescue it (both must say no).
         if (config.mwwMode == "vote") {
             val peak = mwwPeakBefore(detection)
@@ -921,6 +944,29 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
     private fun mwwPeakBefore(detection: WakeWordEngineProvider.WakeWordDetection): Float? =
         com.msp1974.vacompanion.wakeword.microwakeword.MwwObserver.wordPeak(
             detection.timestamp - MWW_VOTE_WINDOW_MS, detection.timestamp + config.mwwWaitMs)
+
+    // Detections the verifier turned down and HA's verdict approved (preroll_resgate), by timestamp.
+    private val rescuedByHa = java.util.Collections.synchronizedSet(LinkedHashSet<Long>())
+
+    /** mww_sozinho: whether a firing only microWakeWord heard wakes on its own. */
+    private fun mwwSoloWakes(time: Long, peak: Float): Boolean {
+        if (!config.mwwSolo || peak < config.mwwSoloCutoff) return false
+        // Busy (responding, an alarm sounding, recording the room): it stays an "mww_so" clip.
+        if (isResponding() || mediaManager.alarmPlayer.isSounding() || ambientCapture.active) return false
+        if (config.mwwSoloVerifier) {
+            val mww = com.msp1974.vacompanion.wakeword.microwakeword.MwwObserver
+            if (mww.verifierFired(time - MWW_SOLO_VERIFIER_BEFORE_MS, time + MWW_SOLO_VERIFIER_AFTER_MS) != true) return false
+        }
+        return true
+    }
+
+    // A firing only microWakeWord heard, as a detection of its own (mww_sozinho).
+    private suspend fun handleMwwSoloWake(time: Long, peak: Float) {
+        val detection = WakeWordEngineProvider.WakeWordDetection(
+            MWW_SOLO_ID, "microWakeWord", true, peak, timestamp = time)
+        if (isResponding()) return
+        handleWakeWordDetection(detection)
+    }
 
     // HA's verdicts on prerolls, by detection timestamp (preroll_wait).
     private val prerollVerdicts = java.util.concurrent.ConcurrentHashMap<Long, CompletableDeferred<Boolean>>()
@@ -943,7 +989,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
 
     private fun verifierJson(detection: WakeWordEngineProvider.WakeWordDetection) = buildJsonObject {
         put("score", detection.verifier?.score)
-        put("threshold", config.verifierThreshold)
+        put("threshold", config.verifierThresholdNow)
         put("mode", config.verifierMode)
         put("decision", verifierDecision(detection))
         put("ms", detection.verifier?.ms?.let { Math.round(it * 10) / 10.0 })
@@ -974,7 +1020,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         val level = MicLevelMonitor.calibrated(
             microphone.level.peakDbfs(MicLevelMonitor.WAKE_WORD_WINDOW_MS), config.wakeLevelOffsetDb + config.levelOffsetDb
         )
-        Timber.i("Wake word ${detection.wakeWord} (score ${detection.score}) blocked by the verifier: ${detection.verifier?.score} < ${config.verifierThreshold}")
+        Timber.i("Wake word ${detection.wakeWord} (score ${detection.score}) blocked by the verifier: ${detection.verifier?.score} < ${config.verifierThresholdNow}")
         runCatching {
             sendStatus(buildJsonObject {
                 put("wake_word_blocked", buildJsonObject {
@@ -984,7 +1030,7 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
                     put("wake_word_id", detection.wakeWordId)
                     put("wake_score", detection.score)
                     put("verifier_score", detection.verifier?.score)
-                    put("threshold", config.verifierThreshold)
+                    put("threshold", config.verifierThresholdNow)
                     put("ms", detection.verifier?.ms?.let { Math.round(it * 10) / 10.0 })
                     put("model", detection.verifier?.model)
                     put("music_playing", config.musicPlaying)
@@ -2297,6 +2343,10 @@ abstract class Satellite(var context: Context, val deviceManager: DeviceManager,
         // Vote mode: how far back the microWakeWord peak may be to rescue a detection.
         const val MWW_VOTE_WINDOW_MS = 2_000L
         const val MWW_VOTE_POLL_MS = 50L
+        // mww_sozinho (casa fork): id of a wake only microWakeWord heard, and the window its verifier must fire in.
+        const val MWW_SOLO_ID = "mww"
+        const val MWW_SOLO_VERIFIER_BEFORE_MS = 300L
+        const val MWW_SOLO_VERIFIER_AFTER_MS = 500L
         const val REQUEST_AUDIO_EVENT_TYPE = "request_audio"
         // How late a Bluetooth speaker plays (A2DP buffering): wait this long after the reply
         // ends before listening again in a continued conversation.
